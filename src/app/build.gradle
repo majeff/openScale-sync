@@ -115,7 +115,7 @@ android {
 }
 
 base {
-    archivesName = "openScale-sync-${android.defaultConfig.versionName}"
+    archivesName = "openScale-sync-${android.defaultConfig.versionName}-debug-${new Date().format('yyyyMMddHHmm')}"
 }
 
 kotlin {
