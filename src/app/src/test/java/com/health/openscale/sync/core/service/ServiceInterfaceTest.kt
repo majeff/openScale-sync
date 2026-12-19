@@ -22,7 +22,10 @@ import android.content.Context
 import android.content.SharedPreferences
 import com.health.openscale.sync.core.datatypes.OpenScaleMeasurement
 import com.health.openscale.sync.core.datatypes.OpenScaleMeasurementValue
+import com.health.openscale.sync.core.datatypes.OpenScaleUser
 import com.health.openscale.sync.core.model.SyncDirection
+import com.health.openscale.sync.core.provider.CapturingMeasurementProvider
+import com.health.openscale.sync.core.provider.OpenScaleDataProvider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -33,8 +36,10 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Robolectric
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowContentResolver
 import java.util.Date
 
 /**
@@ -274,6 +279,29 @@ class ServiceInterfaceTest {
 
         assertEquals(emptyList<String>(), backend.wire)
         assertEquals(1, backend.pendingRetryCount())
+    }
+
+    @Test
+    fun drain_rejectsCorruptProviderSnapshotWithoutDeletingExportedRecord() = runTest {
+        val receiver = Robolectric.buildContentProvider(CapturingMeasurementProvider::class.java).create().get()
+        ShadowContentResolver.registerProviderInternal("com.health.openscale.provider", receiver)
+        backend.openScaleDataService = object : OpenScaleDataProvider(ctx, prefs, "com.health.openscale") {
+            override fun getUsers() = listOf(OpenScaleUser(1, "Alice"))
+        }
+        backend.submit(backend.pendingOp("insert", m(7, 1000)))
+        backend.scripted.addLast(SyncResult.Failure(SyncResult.ErrorType.API_ERROR))
+        backend.submit(backend.pendingOp("update", m(7, 1000)))
+
+        receiver.rows = listOf(arrayOf(7, 1000L, "[{}]"))
+        backend.wire.clear()
+        backend.retryPending()
+        assertTrue(backend.wire.isEmpty())
+        assertEquals(1, backend.pendingRetryCount())
+
+        receiver.rows = listOf(arrayOf(7, 1000L, """[{"identity":"builtin.weight","value":80}]"""))
+        backend.retryPending()
+        assertEquals(listOf("update#7@1000"), backend.wire)
+        assertEquals(0, backend.pendingRetryCount())
     }
 
     @Test
