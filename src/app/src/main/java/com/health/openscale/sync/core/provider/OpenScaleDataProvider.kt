@@ -284,11 +284,14 @@ open class OpenScaleDataProvider(
      */
     open fun updateMeasurement(
         userId: Int, dateMs: Long, weightKg: Float?,
-        fat: Float? = null, water: Float? = null, muscle: Float? = null, valuesJson: String? = null
+        fat: Float? = null, water: Float? = null, muscle: Float? = null, valuesJson: String? = null,
+        source: String? = null
     ): Boolean =
         context.contentResolver.update(
             measurementUri(userId),
-            measurementValues(dateMs, weightKg, fat, water, muscle, valuesJson),
+            measurementValues(dateMs, weightKg, fat, water, muscle, valuesJson).apply {
+                source?.let { put("source", it) }
+            },
             null, null
         ) > 0
 

@@ -116,8 +116,9 @@ class OpenScaleDataProviderTest {
         assertTrue(provider.insertMeasurement(1, 1000, null, valuesJson = json))
         assertFalse(receiver.lastValues.containsKey("weight"))
         assertEquals(json, receiver.lastValues.getAsString("values_json"))
-        assertTrue(provider.updateMeasurement(1, 1000, null, valuesJson = json))
+        assertTrue(provider.updateMeasurement(1, 1000, null, valuesJson = json, source = "pressure"))
         assertFalse(receiver.lastValues.containsKey("weight"))
+        assertEquals("pressure", receiver.lastValues.getAsString("source"))
         assertTrue(provider.insertMeasurement(1, 2000, 70f))
         assertEquals(70f, receiver.lastValues.getAsFloat("weight"), 0f)
     }
@@ -141,6 +142,20 @@ class OpenScaleDataProviderTest {
             } catch (e: SecurityException) {
                 assertEquals("provider denied write", e.message)
             }
+
         }
+    }
+
+    @Test
+    fun snapshotPreservesPerValueSource() {
+        val context = RuntimeEnvironment.getApplication()
+        val receiver = Robolectric.buildContentProvider(CapturingMeasurementProvider::class.java).create().get()
+        ShadowContentResolver.registerProviderInternal("com.health.openscale.provider", receiver)
+        val provider = OpenScaleDataProvider(context, context.getSharedPreferences("provider_test", Context.MODE_PRIVATE), "com.health.openscale")
+        val source = "provider:com.health.openscale.sync/Health Connect Blood Pressure"
+        receiver.rows = listOf(arrayOf(1, 1000L,
+            """[{"identity":"builtin.systolic_pressure","value":120,"source":"$source"}]"""))
+
+        assertEquals(source, provider.getMeasurements(OpenScaleUser(1, "Alice")).single().values.single().source)
     }
 }

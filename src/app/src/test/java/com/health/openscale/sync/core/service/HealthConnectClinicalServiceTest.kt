@@ -57,7 +57,7 @@ class HealthConnectClinicalServiceTest {
         }
         context.getSharedPreferences("health_connect_clinical_versions", Context.MODE_PRIVATE).edit().clear().commit()
         client = HealthConnectSyncTest.FakeHealthConnectClient()
-        provider = FakeDataProvider(context, prefs).apply { providerApiVersion = 6 }
+        provider = FakeDataProvider(context, prefs).apply { providerApiVersion = 7 }
         pressure = service(ClinicalCategory.BLOOD_PRESSURE)
         glucose = service(ClinicalCategory.BLOOD_GLUCOSE)
     }
@@ -241,5 +241,57 @@ class HealthConnectClinicalServiceTest {
         ))
         assertTrue(pressure.reconcileFromProvider() is SyncResult.Success)
         assertTrue(client.written.isEmpty())
+    }
+
+    @Test
+    fun pressureMergedIntoManualMeasurementDoesNotEchoAfterSyncDataIsCleared() = runTest {
+        client.readsRejected = false
+        client.grantedPermissions = setOf(
+            HealthPermission.getReadPermission(BloodPressureRecord::class),
+            HealthPermission.getWritePermission(BloodPressureRecord::class)
+        )
+        client.stored += BloodPressureRecord(
+            time, null, client.metadataFrom("foreign.app"),
+            Pressure.millimetersOfMercury(120.0), Pressure.millimetersOfMercury(80.0)
+        )
+        provider.put(OpenScaleMeasurement.fromValues(
+            7, 1, Date.from(time), "", listOf(number("builtin.weight", 70f, "kg")), "manual"
+        ))
+        assertTrue(pressure.runInbound(1) is SyncResult.Success)
+        val saved = provider.measurements.getValue(7)
+        assertEquals("manual", saved.source)
+        assertTrue(saved.values.filter { it.identity.contains("pressure") }
+            .all { it.source == "provider:${context.packageName}/Health Connect Blood Pressure" })
+
+        context.getSharedPreferences("inbound_origin_Health Connect Blood Pressure", Context.MODE_PRIVATE)
+            .edit().clear().commit()
+        val recreated = service(ClinicalCategory.BLOOD_PRESSURE)
+        assertTrue(recreated.reconcileFromProvider() is SyncResult.Success)
+        assertTrue(client.written.isEmpty())
+    }
+
+    @Test
+    fun pressureSyncRejectsProvidersWithoutDurableFieldOrigins() = runTest {
+        provider.providerApiVersion = 6
+        client.grantedPermissions = setOf(
+            HealthPermission.getReadPermission(BloodPressureRecord::class),
+            HealthPermission.getWritePermission(BloodPressureRecord::class)
+        )
+        val reading = mixed()
+        provider.put(reading)
+        assertTrue(pressure.runInbound(1) is SyncResult.Failure)
+        assertTrue(pressure.submit(pressure.pendingOp("insert", reading)) is SyncResult.Failure)
+        assertTrue(provider.inboundWrites.isEmpty())
+        assertTrue(client.written.isEmpty())
+    }
+
+    @Test
+    fun editedImportedPressureCanExportAfterSyncDataIsCleared() = runTest {
+        client.grantedPermissions = setOf(HealthPermission.getWritePermission(BloodPressureRecord::class))
+        val edited = mixed().copy(source = "provider:${context.packageName}/Health Connect Blood Pressure")
+        provider.put(edited)
+
+        assertTrue(pressure.reconcileFromProvider() is SyncResult.Success)
+        assertTrue(client.written.single().single() is BloodPressureRecord)
     }
 }

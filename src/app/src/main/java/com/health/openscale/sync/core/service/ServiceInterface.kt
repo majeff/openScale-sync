@@ -694,6 +694,9 @@ abstract class ServiceInterface (
         return originPrefs.contains(key) && originPrefs.getLong(key, 0L) != fingerprint(m)
     }
 
+    protected open fun hasDurableImportOrigin(m: OpenScaleMeasurement): Boolean =
+        m.source == "provider:${context.packageName}/${viewModel().getName()}"
+
     /** Imported from this backend and still unchanged since — the source's, not ours to send. */
     private fun isImported(m: OpenScaleMeasurement): Boolean {
         if (exportsUnchangedImports) return false
@@ -704,7 +707,7 @@ abstract class ServiceInterface (
         // No fingerprint (this app reinstalled or its data cleared): openScale still records that
         // this backend imported it. Whether the user edited it since can no longer be told, so it
         // stays home rather than land as a copy next to the source's record.
-        return m.source == "provider:${context.packageName}/${viewModel().getName()}"
+        return hasDurableImportOrigin(m)
     }
 
     // --- Inbound (Phase 4: external source → openScale) ---------------------------------
@@ -825,7 +828,8 @@ abstract class ServiceInterface (
                 existing == null && m.timeMs / 1000 in exportedSeconds[target].orEmpty() -> Unit
                 existing != null -> {
                     val changed = openScaleDataService.updateMeasurement(
-                        target, m.timeMs, m.weightKg, m.fatPct, m.waterPct, m.musclePct, m.valuesJson
+                        target, m.timeMs, m.weightKg, m.fatPct, m.waterPct, m.musclePct, m.valuesJson,
+                        source = viewModel().getName()
                     )
                     attempted.getOrPut(target) { mutableListOf() } += Attempt(m, inserted = false, changed = changed)
                 }

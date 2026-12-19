@@ -93,6 +93,12 @@ internal abstract class HealthConnectClinicalService(
     override fun isCategoryAbsent(measurement: OpenScaleMeasurement) =
         measurement.values.none { it.identity in identities }
 
+    override fun hasDurableImportOrigin(m: OpenScaleMeasurement): Boolean =
+        if (category == ClinicalCategory.BLOOD_PRESSURE) {
+            m.values.any { it.identity in identities &&
+                it.source == "provider:${context.packageName}/${viewModel().getName()}" }
+        } else super.hasDurableImportOrigin(m)
+
     override fun fingerprintMeasurement(measurement: OpenScaleMeasurement) =
         OpenScaleMeasurement.fromValues(
             measurement.id, measurement.userId, measurement.date, measurement.username,
@@ -125,7 +131,22 @@ internal abstract class HealthConnectClinicalService(
         SyncResult.Failure(SyncResult.ErrorType.API_ERROR, "Health Connect permission check failed", e)
     }
 
+    private suspend fun requireFieldOrigins(): SyncResult<Unit> {
+        if (category != ClinicalCategory.BLOOD_PRESSURE) return SyncResult.Success(Unit)
+        return try {
+            val version = withContext(Dispatchers.IO) { openScaleDataService.getApiVersion() }
+            if (version != null && version >= 7) SyncResult.Success(Unit)
+            else SyncResult.Failure(SyncResult.ErrorType.API_ERROR, "Blood pressure sync requires openScale provider API 7")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            SyncResult.Failure(SyncResult.ErrorType.API_ERROR, "Cannot check openScale provider version", e)
+        }
+    }
+
     override suspend fun insert(measurement: OpenScaleMeasurement): SyncResult<Unit> {
+        val originSupport = requireFieldOrigins()
+        if (originSupport is SyncResult.Failure) return originSupport
         val result = permission(writePermission)
         if (result is SyncResult.Failure) return result
         val sync = clinicalSync(checkNotNull(client))
@@ -153,6 +174,8 @@ internal abstract class HealthConnectClinicalService(
     override suspend fun clear(userId: Int) = clearExportedUser(userId)
 
     override suspend fun readInbound(userId: Int, sinceMs: Long): List<InboundMeasurement> {
+        val originSupport = requireFieldOrigins()
+        if (originSupport is SyncResult.Failure) throw IllegalStateException(originSupport.message, originSupport.cause)
         val read = readPermission ?: throw IllegalStateException("Clinical category does not support import")
         val result = permission(read)
         if (result is SyncResult.Failure) {

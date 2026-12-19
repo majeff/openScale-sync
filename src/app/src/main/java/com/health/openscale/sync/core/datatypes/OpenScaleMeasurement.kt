@@ -46,6 +46,9 @@ data class OpenScaleMeasurementValue(
     val value: Float? = null,
     val text: String? = null
 ) {
+    @Transient
+    var source: String? = null
+
     /**
      * Stable backend field/key (InfluxDB fields, MQTT history columns, webhook keys):
      * strip the namespace, dots to underscores, lower-case — `builtin.weight` → `weight`,
@@ -83,7 +86,7 @@ data class OpenScaleMeasurementValue(
                         isDerived = o.optBoolean("isDerived", false),
                         value = if (o.has("value")) o.getDouble("value").toFloat() else null,
                         text = if (o.has("text")) o.optString("text") else null
-                    )
+                    ).apply { source = o.optString("source").takeIf { it.isNotBlank() } }
                 }
             }.getOrElse { emptyList() }
         }
@@ -103,13 +106,14 @@ data class OpenScaleMeasurementValue(
                         var derived = false
                         var number: Float? = null
                         var text: String? = null
+                        var source: String? = null
                         val fields = HashSet<String>()
                         reader.beginObject()
                         while (reader.hasNext()) {
                             val field = reader.nextName()
                             require(fields.add(field)) { "Duplicate measurement field: $field" }
                             when (field) {
-                                "identity", "name", "unit", "text" -> {
+                                "identity", "name", "unit", "text", "source" -> {
                                     require(reader.peek() == JsonToken.STRING) { "Invalid measurement field: $field" }
                                     val value = reader.nextString()
                                     when (field) {
@@ -117,6 +121,7 @@ data class OpenScaleMeasurementValue(
                                         "name" -> name = value
                                         "unit" -> unit = value
                                         "text" -> text = value
+                                        "source" -> source = value
                                     }
                                 }
                                 "isDerived" -> {
@@ -136,7 +141,9 @@ data class OpenScaleMeasurementValue(
                         require(!identity.isNullOrBlank() && identities.add(identity)) {
                             "Missing or duplicate measurement identity"
                         }
-                        values.add(OpenScaleMeasurementValue(identity, name, unit, derived, number, text))
+                        values.add(OpenScaleMeasurementValue(identity, name, unit, derived, number, text).apply {
+                            this.source = source
+                        })
                     }
                     reader.endArray()
                     require(reader.peek() == JsonToken.END_DOCUMENT) { "Trailing measurement data" }

@@ -107,7 +107,12 @@ class FakeDataProvider(
         measurements[id] = OpenScaleMeasurement.fromValues(
             id, userId, Date(dateMs), "", stored(weightKg, fat, water, muscle, valuesJson.takeUnless { dateMs in dropGenericValues }),
             source = "provider:$callingPackage" + (source?.let { "/$it" } ?: "")
-        )
+        ).also { measurement ->
+            if ((providerApiVersion ?: 0) >= 7 && source != null) {
+                measurement.values.filter { value -> OpenScaleMeasurementValue.parseList(valuesJson).any { it.identity == value.identity } }
+                    .forEach { it.source = "provider:$callingPackage/$source" }
+            }
+        }
         return true
     }
 
@@ -124,7 +129,7 @@ class FakeDataProvider(
 
     override fun updateMeasurement(
         userId: Int, dateMs: Long, weightKg: Float?,
-        fat: Float?, water: Float?, muscle: Float?, valuesJson: String?
+        fat: Float?, water: Float?, muscle: Float?, valuesJson: String?, source: String?
     ): Boolean {
         if (updateThrows) throw IllegalStateException("provider update failed")
         inboundWrites += "update@$dateMs/u$userId"
@@ -133,6 +138,15 @@ class FakeDataProvider(
         val existing = measurements.values.firstOrNull { it.userId == userId && it.date.time == dateMs }
         if (existing != null) {
             val incoming = stored(weightKg, fat, water, muscle, valuesJson.takeUnless { dateMs in dropGenericValues })
+                .map { value ->
+                    val old = existing.values.firstOrNull { it.identity == value.identity }
+                    if (old != null && old == value) old else value.apply {
+                        if ((providerApiVersion ?: 0) >= 7 && source != null &&
+                            OpenScaleMeasurementValue.parseList(valuesJson).any { it.identity == identity }) {
+                            this.source = "provider:$callingPackage/$source"
+                        }
+                    }
+                }
             val ids = incoming.mapTo(HashSet()) { it.identity }
             measurements[existing.id] = OpenScaleMeasurement.fromValues(
                 existing.id, userId, existing.date, existing.username,
