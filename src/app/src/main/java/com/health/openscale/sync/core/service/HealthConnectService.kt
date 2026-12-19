@@ -84,10 +84,7 @@ class HealthConnectService(
     private var historyReadAvailable by mutableStateOf(false)
     private lateinit var healthConnectRequestPermissions : ActivityResultLauncher<Set<String>>
 
-    /**
-     * Writing openScale's measurements into Health Connect is what this backend exists for, so
-     * these are unconditional — without them the service has nothing to offer.
-     */
+    /** Permissions needed only when exporting to Health Connect. */
     private val writePermissions = setOf(
         HealthPermission.getWritePermission(WeightRecord::class),
         HealthPermission.getWritePermission(BodyWaterMassRecord::class),
@@ -112,8 +109,10 @@ class HealthConnectService(
     )
 
     /** What the current direction setting actually needs granted. */
-    private fun neededPermissions(): Set<String> =
-        if (importEnabled()) writePermissions + readPermissions else writePermissions
+    private fun neededPermissions(): Set<String> = buildSet {
+        if (exportEnabled()) addAll(writePermissions)
+        if (importEnabled()) addAll(readPermissions)
+    }
 
     /** History can be requested, but it is never required for normal sync. */
     @VisibleForTesting
@@ -421,7 +420,7 @@ class HealthConnectService(
                                 modifier = Modifier.verticalScroll(rememberScrollState()),
                                 verticalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                Text(stringResource(id = R.string.disclosure_write))
+                                if (exportEnabled()) Text(stringResource(id = R.string.disclosure_write))
                                 // Only named when it is actually about to be requested.
                                 if (importEnabled()) {
                                     Text(stringResource(id = R.string.disclosure_read) +

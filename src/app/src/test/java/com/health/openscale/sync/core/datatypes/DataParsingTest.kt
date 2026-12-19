@@ -73,6 +73,17 @@ class DataParsingTest {
         assertEquals("waist", v.backendKey())
     }
 
+    @Test
+    fun clinicalBuiltinKeysCannotShadowLegacyCustomKeys() {
+        listOf("systolic_pressure", "diastolic_pressure", "blood_glucose", "uric_acid").forEach { key ->
+            val builtin = OpenScaleMeasurementValue("builtin.$key", "", "", false)
+            val custom = OpenScaleMeasurementValue("user.$key", "", "", false)
+            assertEquals("builtin.$key", builtin.backendKey())
+            assertEquals(key, custom.backendKey())
+            assertTrue(builtin.isBuiltin(key))
+        }
+    }
+
     // --- fromValues: weight is derived; guards against missing weight / divide-by-zero ----
 
     @Test

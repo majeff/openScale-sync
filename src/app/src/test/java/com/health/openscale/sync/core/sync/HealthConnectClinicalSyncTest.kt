@@ -1,0 +1,163 @@
+package com.health.openscale.sync.core.sync
+
+import android.app.Application
+import android.content.Context
+import androidx.health.connect.client.records.BloodGlucoseRecord
+import androidx.health.connect.client.records.BloodPressureRecord
+import androidx.health.connect.client.units.BloodGlucose
+import androidx.health.connect.client.units.Pressure
+import com.health.openscale.sync.core.datatypes.OpenScaleMeasurement
+import com.health.openscale.sync.core.datatypes.OpenScaleMeasurementValue
+import com.health.openscale.sync.core.service.SyncResult
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import java.time.Instant
+import java.util.Date
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], application = Application::class)
+class HealthConnectClinicalSyncTest {
+    private val client = HealthConnectSyncTest.FakeHealthConnectClient()
+    private val versionPreferences = RuntimeEnvironment.getApplication()
+        .getSharedPreferences("clinical-versions-test", Context.MODE_PRIVATE)
+        .also { it.edit().clear().commit() }
+    private val sync = HealthConnectClinicalSync(client, versionPreferences)
+    private val time = Instant.parse("2020-01-01T10:00:00Z")
+
+    private fun value(identity: String, number: Float, unit: String) =
+        OpenScaleMeasurementValue(identity, "", unit, false, number)
+
+    private fun measurement(vararg values: OpenScaleMeasurementValue) =
+        OpenScaleMeasurement.fromValues(42, 1, Date.from(time), "", values.toList())
+
+    private fun pressure(systolic: Float = 120f, diastolic: Float = 80f) = measurement(
+        value("builtin.systolic_pressure", systolic, "mm[Hg]"),
+        value("builtin.diastolic_pressure", diastolic, "mm[Hg]")
+    )
+
+    @Test
+    fun writesBloodPressureWithoutCreatingAWeightRecord() = runTest {
+        assertTrue(sync.writeBloodPressure(pressure()) is SyncResult.Success)
+
+        val record = client.written.single().single() as BloodPressureRecord
+        assertEquals(120.0, record.systolic.inMillimetersOfMercury, 0.001)
+        assertEquals(80.0, record.diastolic.inMillimetersOfMercury, 0.001)
+        assertEquals(time, record.time)
+        assertEquals("42_blood_pressure", record.metadata.clientRecordId)
+        assertTrue(client.reads.isEmpty())
+    }
+
+    @Test
+    fun writesBloodGlucoseInCanonicalUnitsWithoutCreatingAWeightRecord() = runTest {
+        val reading = measurement(value("builtin.blood_glucose", 108f, "mg/dL"))
+
+        assertTrue(sync.writeBloodGlucose(reading) is SyncResult.Success)
+
+        val record = client.written.single().single() as BloodGlucoseRecord
+        assertEquals(108.0, record.level.inMilligramsPerDeciliter, 0.001)
+        assertEquals("42_blood_glucose", record.metadata.clientRecordId)
+        assertEquals(BloodGlucoseRecord.RELATION_TO_MEAL_UNKNOWN, record.relationToMeal)
+    }
+
+    @Test
+    fun repeatedWritesUseIncreasingVersionsEvenAfterRecreatingTheAdapter() = runTest {
+        assertTrue(sync.writeBloodPressure(pressure()) is SyncResult.Success)
+        val recreated = HealthConnectClinicalSync(client, versionPreferences)
+        assertTrue(recreated.writeBloodPressure(pressure()) is SyncResult.Success)
+
+        val first = client.written[0].single().metadata
+        val second = client.written[1].single().metadata
+        assertEquals(first.clientRecordId, second.clientRecordId)
+        assertTrue(second.clientRecordVersion > first.clientRecordVersion)
+    }
+
+    @Test
+    fun invalidClinicalValuesAreRejectedBeforeWriting() = runTest {
+        val incomplete = measurement(value("builtin.systolic_pressure", 120f, "mm[Hg]"))
+        val wrongUnit = measurement(value("builtin.blood_glucose", 6f, "mmol/L"))
+        val duplicate = measurement(
+            value("builtin.blood_glucose", 108f, "mg/dL"),
+            value("builtin.blood_glucose", 110f, "mg/dL")
+        )
+        val failures = listOf(
+            sync.writeBloodPressure(incomplete),
+            sync.writeBloodPressure(pressure(systolic = Float.NaN)),
+            sync.writeBloodPressure(pressure(diastolic = -1f)),
+            sync.writeBloodPressure(pressure(systolic = 1000f)),
+            sync.writeBloodGlucose(wrongUnit),
+            sync.writeBloodGlucose(duplicate)
+        )
+
+        assertTrue(failures.all { it is SyncResult.Failure && it.errorType == SyncResult.ErrorType.INVALID_DATA })
+        assertTrue(client.written.isEmpty())
+    }
+
+    @Test
+    fun readsEveryPressurePageExcludingOwnRecordsAndKeepsCanonicalUnits() = runTest {
+        client.readsRejected = false
+        client.pageSize = 1
+        client.stored += BloodPressureRecord(
+            time, null, client.metadataFrom("own.app"),
+            Pressure.millimetersOfMercury(140.0), Pressure.millimetersOfMercury(90.0)
+        )
+        client.stored += BloodPressureRecord(
+            time.plusSeconds(5), null, client.metadataFrom("other.app"),
+            Pressure.millimetersOfMercury(120.0), Pressure.millimetersOfMercury(80.0)
+        )
+
+        val reading = sync.readBloodPressure("own.app", time.minusSeconds(1).toEpochMilli()).single()
+        val values = OpenScaleMeasurementValue.parseList(reading.valuesJson).associateBy { it.identity }
+
+        assertNull(reading.weightKg)
+        assertEquals(time.plusSeconds(5).toEpochMilli(), reading.timeMs)
+        assertEquals(120f, values.getValue("builtin.systolic_pressure").value!!, 0.001f)
+        assertEquals(80f, values.getValue("builtin.diastolic_pressure").value!!, 0.001f)
+        assertTrue(values.values.all { it.unit == "mm[Hg]" })
+        assertEquals(listOf(null, "cursor:1"), client.reads.map { it.pageToken })
+    }
+
+    @Test
+    fun readsBloodGlucoseFromMmolPerLiterAsCanonicalMilligramsPerDeciliter() = runTest {
+        client.readsRejected = false
+        client.stored += BloodGlucoseRecord(
+            time, null, client.metadataFrom("other.app"), BloodGlucose.millimolesPerLiter(6.0)
+        )
+
+        val reading = sync.readBloodGlucose("own.app", 0).single()
+        val value = OpenScaleMeasurementValue.parseList(reading.valuesJson).single()
+
+        assertNull(reading.weightKg)
+        assertEquals("builtin.blood_glucose", value.identity)
+        assertEquals("mg/dL", value.unit)
+        assertEquals(BloodGlucose.millimolesPerLiter(6.0).inMilligramsPerDeciliter, value.value!!.toDouble(), 0.001)
+    }
+
+    @Test
+    fun failedLaterPageDoesNotReturnPartialReadings() = runTest {
+        client.readsRejected = false
+        client.pageSize = 1
+        client.failingPageToken = "cursor:1"
+        repeat(2) { index ->
+            client.stored += BloodPressureRecord(
+                time.plusSeconds(index.toLong()), null, client.metadataFrom("other.app"),
+                Pressure.millimetersOfMercury(120.0), Pressure.millimetersOfMercury(80.0)
+            )
+        }
+
+        try {
+            sync.readBloodPressure("own.app", 0)
+            org.junit.Assert.fail("Expected the page error")
+        } catch (e: IllegalStateException) {
+            assertEquals("scripted page failure", e.message)
+        }
+        assertFalse(client.reads.isEmpty())
+    }
+}

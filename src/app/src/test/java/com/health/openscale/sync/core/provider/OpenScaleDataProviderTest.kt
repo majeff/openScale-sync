@@ -1,0 +1,99 @@
+/*
+ * Copyright (C) 2026 openScale contributors
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.
+ */
+package com.health.openscale.sync.core.provider
+
+import android.app.Application
+import android.content.ContentProvider
+import android.content.ContentValues
+import android.content.Context
+import android.database.Cursor
+import android.net.Uri
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowContentResolver
+
+class CapturingMeasurementProvider : ContentProvider() {
+    lateinit var lastValues: ContentValues
+    var failWrite = false
+    override fun onCreate() = true
+    override fun getType(uri: Uri): String? = null
+    override fun query(uri: Uri, projection: Array<out String>?, selection: String?,
+        selectionArgs: Array<out String>?, sortOrder: String?): Cursor? = null
+    override fun insert(uri: Uri, values: ContentValues?): Uri? {
+        if (failWrite) throw SecurityException("provider denied write")
+        lastValues = ContentValues(requireNotNull(values))
+        return null
+    }
+    override fun update(uri: Uri, values: ContentValues?, selection: String?,
+        selectionArgs: Array<out String>?): Int {
+        if (failWrite) throw SecurityException("provider denied write")
+        lastValues = ContentValues(requireNotNull(values))
+        return 1
+    }
+    override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?) = 0
+}
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], application = Application::class)
+class OpenScaleDataProviderTest {
+    @Test
+    fun weightlessWritesOmitWeightWhileLegacyWritesKeepIt() {
+        val context = RuntimeEnvironment.getApplication()
+        val receiver = Robolectric.buildContentProvider(CapturingMeasurementProvider::class.java).create().get()
+        ShadowContentResolver.registerProviderInternal("com.health.openscale.provider", receiver)
+        val prefs = context.getSharedPreferences("provider_test", Context.MODE_PRIVATE)
+        val provider = OpenScaleDataProvider(context, prefs, "com.health.openscale")
+        val json = """[{"identity":"builtin.blood_glucose","value":100}]"""
+
+        assertTrue(provider.insertMeasurement(1, 1000, null, valuesJson = json))
+        assertFalse(receiver.lastValues.containsKey("weight"))
+        assertEquals(json, receiver.lastValues.getAsString("values_json"))
+        assertTrue(provider.updateMeasurement(1, 1000, null, valuesJson = json))
+        assertFalse(receiver.lastValues.containsKey("weight"))
+        assertTrue(provider.insertMeasurement(1, 2000, 70f))
+        assertEquals(70f, receiver.lastValues.getAsFloat("weight"), 0f)
+    }
+
+    @Test
+    fun providerWriteExceptionsAreNotReportedAsUnchanged() {
+        val context = RuntimeEnvironment.getApplication()
+        val receiver = Robolectric.buildContentProvider(CapturingMeasurementProvider::class.java).create().get()
+        ShadowContentResolver.registerProviderInternal("com.health.openscale.provider", receiver)
+        val prefs = context.getSharedPreferences("provider_test", Context.MODE_PRIVATE)
+        val provider = OpenScaleDataProvider(context, prefs, "com.health.openscale")
+        receiver.failWrite = true
+
+        for (write in listOf<() -> Boolean>(
+            { provider.insertMeasurement(1, 1000, 70f) },
+            { provider.updateMeasurement(1, 1000, 70f) }
+        )) {
+            try {
+                write()
+                org.junit.Assert.fail("Expected provider exception")
+            } catch (e: SecurityException) {
+                assertEquals("provider denied write", e.message)
+            }
+        }
+    }
+}

@@ -59,6 +59,7 @@ open class OpenScaleDataProvider(
          *  (v3 = generic values identify types by the namespaced, cross-installation
          *  `identity`; the legacy key/typeId pair is no longer emitted by openScale). */
         const val MIN_API_VERSION = 3
+        const val WEIGHTLESS_INSERT_API_VERSION = 5
 
         /** The openScale release that first serves [MIN_API_VERSION]. Only ever shown to the user
          *  ("update to 3.1.3 or newer") — the gate itself compares API versions, never this string.
@@ -236,11 +237,11 @@ open class OpenScaleDataProvider(
      * and lets the fixed columns win on overlap.
      */
     private fun measurementValues(
-        dateMs: Long, weightKg: Float,
+        dateMs: Long, weightKg: Float?,
         fat: Float?, water: Float?, muscle: Float?, valuesJson: String?
     ) = ContentValues().apply {
         put("datetime", dateMs)
-        put("weight", weightKg)
+        weightKg?.let { put("weight", it) }
         fat?.let { put("fat", it) }
         water?.let { put("water", it) }
         muscle?.let { put("muscle", it) }
@@ -258,19 +259,18 @@ open class OpenScaleDataProvider(
      * measurement's origin next to this app's package, older versions ignore the column.
      */
     open fun insertMeasurement(
-        userId: Int, dateMs: Long, weightKg: Float,
+        userId: Int, dateMs: Long, weightKg: Float?,
         fat: Float? = null, water: Float? = null, muscle: Float? = null, valuesJson: String? = null,
         source: String? = null
-    ): Boolean =
-        runCatching {
-            context.contentResolver.insert(
-                measurementUri(userId),
-                measurementValues(dateMs, weightKg, fat, water, muscle, valuesJson).apply {
-                    source?.let { put("source", it) }
-                }
-            )
-            true
-        }.getOrElse { Timber.e(it, "inbound insert failed"); false }
+    ): Boolean {
+        context.contentResolver.insert(
+            measurementUri(userId),
+            measurementValues(dateMs, weightKg, fat, water, muscle, valuesJson).apply {
+                source?.let { put("source", it) }
+            }
+        )
+        return true
+    }
 
     /**
      * Inbound: enrich the measurement openScale already holds at [dateMs] for [userId]. Only the
@@ -281,15 +281,13 @@ open class OpenScaleDataProvider(
      * is a real "was anything imported" signal, not just "the call went through".
      */
     open fun updateMeasurement(
-        userId: Int, dateMs: Long, weightKg: Float,
+        userId: Int, dateMs: Long, weightKg: Float?,
         fat: Float? = null, water: Float? = null, muscle: Float? = null, valuesJson: String? = null
     ): Boolean =
-        runCatching {
-            context.contentResolver.update(
-                measurementUri(userId),
-                measurementValues(dateMs, weightKg, fat, water, muscle, valuesJson),
-                null, null
-            ) > 0
-        }.getOrElse { Timber.e(it, "inbound update failed"); false }
+        context.contentResolver.update(
+            measurementUri(userId),
+            measurementValues(dateMs, weightKg, fat, water, muscle, valuesJson),
+            null, null
+        ) > 0
 
 }

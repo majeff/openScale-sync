@@ -45,14 +45,21 @@ data class OpenScaleMeasurementValue(
      * Stable backend field/key (InfluxDB fields, MQTT history columns, webhook keys):
      * strip the namespace, dots to underscores, lower-case — `builtin.weight` → `weight`,
      * `ble.ecw` → `ecw`, `user.schritte` → `schritte`. One rule for every type, stable
-     * across installations; openScale guarantees the derived names cannot collide.
+     * across installations. New clinical built-ins retain their namespace because older
+     * openScale installations may already have a user type with the same column key.
      */
-    fun backendKey(): String = identity.substringAfter('.').replace('.', '_').lowercase()
+    fun backendKey(): String = if (identity in CLINICAL_IDENTITIES) identity
+        else identity.substringAfter('.').replace('.', '_').lowercase()
 
     /** True when this value is the given predefined quantity, e.g. isBuiltin("BODY_FAT"). */
     fun isBuiltin(builtinKey: String): Boolean = identity == "builtin." + builtinKey.lowercase()
 
     companion object {
+        private val CLINICAL_IDENTITIES = setOf(
+            "builtin.systolic_pressure", "builtin.diastolic_pressure",
+            "builtin.blood_glucose", "builtin.uric_acid"
+        )
+
         /** Parses openScale's generic, self-describing value JSON (the "values"/"values_json"
          *  payload). Entries without an `identity` (pre-v3 peers) are skipped — the
          *  MIN_API_VERSION gate makes such payloads a misconfiguration, not a supported input. */
@@ -102,8 +109,7 @@ data class OpenScaleMeasurement(
     @Transient val source: String? = null
 ) {
 
-    /** [fromValues] defaults a missing `builtin.weight` to `0f`, and every backend anchors its
-     *  payload on the weight — so a row without one is skipped, not exported as a phantom zero. */
+    /** [fromValues] defaults a missing `builtin.weight` to `0f`; this sentinel is not a measurement. */
     fun hasValidWeight(): Boolean = weight.isFinite() && weight > 0f
 
     companion object {
@@ -112,7 +118,7 @@ data class OpenScaleMeasurement(
          * water/muscle fields: weight in kg (WEIGHT, canonical); fat/water/muscle as % (taken
          * directly when the value's unit is "%", otherwise converted from kg using the weight).
          * A missing optional value stays null, so no backend can pass it on as a measured 0; a
-         * missing weight is 0, and such a measurement is skipped (see [hasValidWeight]).
+         * missing weight is 0. Only backends explicitly supporting weightless data may export it.
          */
         fun fromValues(
             id: Int, userId: Int, date: Date, username: String,

@@ -202,10 +202,17 @@ class SyncService : Service() {
                                     is SyncResult.Success -> {
                                         vm.setLastSync(Instant.now())
                                         val fmt = DateFormat.getDateFormat(applicationContext).format(date)
-                                        val msg = if (mode == "insert")
-                                            getString(R.string.sync_service_measurement_inserted_info, m.weight, fmt)
-                                        else
-                                            getString(R.string.sync_service_measurement_updated_info, m.weight, fmt)
+                                        val msg = if (m.hasValidWeight()) {
+                                            if (mode == "insert")
+                                                getString(R.string.sync_service_measurement_inserted_info, m.weight, fmt)
+                                            else
+                                                getString(R.string.sync_service_measurement_updated_info, m.weight, fmt)
+                                        } else {
+                                            if (mode == "insert")
+                                                getString(R.string.sync_service_measurement_inserted_without_weight_info, fmt)
+                                            else
+                                                getString(R.string.sync_service_measurement_updated_without_weight_info, fmt)
+                                        }
                                         syncService.setInfoMessage(msg)
                                         Timber.d("%s.%s() success in %d ms", name, mode, ms)
                                     }

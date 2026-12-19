@@ -49,6 +49,13 @@ class FakeDataProvider(
 
     /** When set, reading openScale fails — the outstanding set must survive that untouched. */
     var readFails = false
+    var providerApiVersion: Int? = 5
+    var cancelApiVersionCheck = false
+
+    override fun getApiVersion(): Int? {
+        if (cancelApiVersionCheck) throw kotlinx.coroutines.CancellationException("provider check cancelled")
+        return providerApiVersion
+    }
 
     /** Inbound writes, in order: "insert@<time>/u<user>" / "update@<time>/u<user>". */
     val inboundWrites = mutableListOf<String>()
@@ -64,6 +71,8 @@ class FakeDataProvider(
 
     /** Timestamps openScale refuses to insert, to prove they are not counted as imported. */
     val insertRejects = mutableSetOf<Long>()
+    var insertThrows = false
+    var updateThrows = false
 
     fun put(vararg ms: OpenScaleMeasurement) = ms.forEach { measurements[it.id] = it }
 
@@ -80,9 +89,10 @@ class FakeDataProvider(
     // The real provider cannot tell a suppressed duplicate from a stored row (openScale returns a
     // null Uri either way), which is exactly why runInbound verifies its inserts by re-reading.
     override fun insertMeasurement(
-        userId: Int, dateMs: Long, weightKg: Float,
+        userId: Int, dateMs: Long, weightKg: Float?,
         fat: Float?, water: Float?, muscle: Float?, valuesJson: String?, source: String?
     ): Boolean {
+        if (insertThrows) throw IllegalStateException("provider insert failed")
         inboundWrites += "insert@$dateMs/u$userId"
         insertSources += source
         if (dateMs in insertRejects) return true
@@ -96,9 +106,9 @@ class FakeDataProvider(
 
     /** The value set openScale stores for an inbound write: weight in kg, fat/water/muscle in %. */
     private fun stored(
-        weightKg: Float, fat: Float?, water: Float?, muscle: Float?, valuesJson: String?
+        weightKg: Float?, fat: Float?, water: Float?, muscle: Float?, valuesJson: String?
     ): List<OpenScaleMeasurementValue> = buildList {
-        add(OpenScaleMeasurementValue("builtin.weight", "Weight", "kg", false, weightKg))
+        weightKg?.let { add(OpenScaleMeasurementValue("builtin.weight", "Weight", "kg", false, it)) }
         fat?.let { add(OpenScaleMeasurementValue("builtin.body_fat", "Body fat", "%", false, it)) }
         water?.let { add(OpenScaleMeasurementValue("builtin.water", "Water", "%", false, it)) }
         muscle?.let { add(OpenScaleMeasurementValue("builtin.muscle", "Muscle", "%", false, it)) }
@@ -106,9 +116,10 @@ class FakeDataProvider(
     }
 
     override fun updateMeasurement(
-        userId: Int, dateMs: Long, weightKg: Float,
+        userId: Int, dateMs: Long, weightKg: Float?,
         fat: Float?, water: Float?, muscle: Float?, valuesJson: String?
     ): Boolean {
+        if (updateThrows) throw IllegalStateException("provider update failed")
         inboundWrites += "update@$dateMs/u$userId"
         if (dateMs in updateChangesNothing) return false
         // Like the real provider: the passed values replace their counterparts, the rest stays.
@@ -144,6 +155,8 @@ class FakeBackend(
     override val isMultiUser: Boolean get() = multiUser
     override val supportsInbound: Boolean get() = inbound
     override val exportsUnchangedImports: Boolean get() = keepsImported
+    var acceptsWeightless = false
+    override fun supportsWeightlessMeasurement(measurement: OpenScaleMeasurement): Boolean = acceptsWeightless
 
     /** Every raw wire op in order, e.g. "insert#7@1000", "delete@1000", "clear:1", "connect", "insertAll(3)". */
     val wire = mutableListOf<String>()

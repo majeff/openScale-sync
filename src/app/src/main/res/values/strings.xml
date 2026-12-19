@@ -70,6 +70,8 @@
     <string name="sync_service_measurement_deleted_info">%1$s measurement deleted</string>
     <string name="sync_service_measurement_cleared_info">all measurements cleared</string>
     <string name="sync_service_measurement_updated_info">%1$f kg (date: %2$s) measurement updated</string>
+    <string name="sync_service_measurement_inserted_without_weight_info">Measurement inserted (date: %1$s)</string>
+    <string name="sync_service_measurement_updated_without_weight_info">Measurement updated (date: %1$s)</string>
     <string name="sync_service_unknown_error">Unknown error</string>
     <string name="sync_service_api_error">Api error</string>
     <string name="sync_service_invalid_data_error">Measurement contains invalid values</string>

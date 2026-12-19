@@ -89,6 +89,25 @@ class MQTTSyncTest {
 
     @Suppress("UNCHECKED_CAST")
     @Test
+    fun clinicalBuiltinAndLegacyCustomRemainDistinctAcrossHistory() {
+        val custom = OpenScaleMeasurementValue("user.blood_glucose", "Old glucose", "mg/dL", false, 90f)
+        val builtin = mv("BLOOD_GLUCOSE", "mg/dL", 100f)
+        val first = measurement(1, 1000L, listOf(mv("WEIGHT", "kg", 80f), custom))
+        val second = measurement(2, 2000L, listOf(mv("WEIGHT", "kg", 81f), builtin))
+
+        val payload = MQTTSync.buildHistoryPayload(listOf(first, second))
+        val fields = payload["fields"] as List<String>
+        val rows = payload["rows"] as List<List<Any?>>
+        val customIndex = fields.indexOf("blood_glucose")
+        val builtinIndex = fields.indexOf("builtin.blood_glucose")
+        assertEquals(90f, rows[0][customIndex])
+        assertEquals(null, rows[0][builtinIndex])
+        assertEquals(null, rows[1][customIndex])
+        assertEquals(100f, rows[1][builtinIndex])
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    @Test
     fun historyCell_isNull_forAValueWithoutANumber() {
         // A value entry without a number (text only) is not a measured 0.
         val m = measurement(1, 1000L, listOf(
