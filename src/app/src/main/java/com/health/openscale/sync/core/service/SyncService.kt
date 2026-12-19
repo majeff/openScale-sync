@@ -318,25 +318,19 @@ class SyncService : Service() {
                             continue
                         }
                         launch {
-                            val allMeasurements = runCatching {
-                                withContext(Dispatchers.IO) {
-                                    dataProvider.getUsers().flatMap { dataProvider.getMeasurements(it) }
-                                }
-                            }.getOrElse { e ->
-                                if (e is CancellationException) throw e
-                                Timber.e(e, "%s: cannot read openScale -> skipping reconcile", name)
-                                return@launch
+                            val res = try {
+                                syncService.reconcileFromProvider()
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                Timber.e(e, "%s.reconcile() threw", name)
+                                null
                             }
-                            val measurements = if (syncService.isMultiUser) allMeasurements
-                                else allMeasurements.filter { it.userId == vm.selectedUserId.value }
-                            val res = runCatching { syncService.reconcile(measurements) }
-                                .onFailure { e -> Timber.e(e, "%s.reconcile() threw", name) }
-                                .getOrNull()
                             when (res) {
                                 is SyncResult.Success -> {
                                     vm.setLastSync(Instant.now())
-                                    Timber.d("%s.reconcile() success (%d of %d measurements sent, %d unchanged)",
-                                        name, res.data.sent, measurements.size, res.data.unchanged)
+                                    Timber.d("%s.reconcile() success (%d sent, %d unchanged)",
+                                        name, res.data.sent, res.data.unchanged)
                                 }
                                 is SyncResult.Failure -> {
                                     syncService.setErrorMessage(res)

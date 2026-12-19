@@ -46,6 +46,7 @@ class FakeDataProvider(
 
     /** openScale's current content, keyed by measurement id. Tests mutate this directly. */
     val measurements = linkedMapOf<Int, OpenScaleMeasurement>()
+    val emptyUsers = mutableSetOf<Int>()
 
     /** When set, reading openScale fails — the outstanding set must survive that untouched. */
     var readFails = false
@@ -80,7 +81,7 @@ class FakeDataProvider(
 
     override fun getUsers(): List<OpenScaleUser> {
         if (readFails) throw IllegalStateException("openScale unreachable")
-        return measurements.values.map { it.userId }.distinct().map { OpenScaleUser(it, "u$it") }
+        return (measurements.values.map { it.userId } + emptyUsers).distinct().map { OpenScaleUser(it, "u$it") }
     }
 
     override fun getMeasurements(openScaleUser: OpenScaleUser): List<OpenScaleMeasurement> {

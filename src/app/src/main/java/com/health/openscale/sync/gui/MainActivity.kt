@@ -661,7 +661,7 @@ class MainActivity : AppCompatActivity() {
                     running = true
                     lifecycleScope.launch {
                         // Multi-user backends sync all users; single-user backends only their selected user.
-                        var allMeasurements = runCatching {
+                        runCatching {
                             withContext(Dispatchers.IO) {
                                 openScaleDataService.getUsers().flatMap { openScaleDataService.getMeasurements(it) }
                             }
@@ -692,24 +692,15 @@ class MainActivity : AppCompatActivity() {
                                 }
                             }
                         }
-                        // A failed re-read keeps the older list: it only lacks the new measurements,
-                        // none of which a ledger knows yet, so reconcile cannot take them as deleted.
-                        if (stats.imported.total > 0) allMeasurements = runCatching {
-                            withContext(Dispatchers.IO) {
-                                openScaleDataService.getUsers().flatMap { openScaleDataService.getMeasurements(it) }
-                            }
-                        }.getOrElse { e -> if (e is CancellationException) throw e; allMeasurements }
                         // Phase 2, outbound: reconcile (not just push) — heals missed inserts/updates
                         // AND deletes via the ledger. A backend whose import failed is left for the
                         // next run rather than exported to half-synced.
                         for (service in enabled.filter { it.exportEnabled() && it !in failures }) {
-                            val measurements = if (service.isMultiUser) allMeasurements
-                                else allMeasurements.filter { it.userId == service.viewModel().selectedUserId.value }
                             // Manual full sync → force, so a receiver that lost data gets everything back.
                             // Guarded like runFullSync(): a throwing backend must not take the
                             // click handler (and with it the app) down (issues #34/#35).
                             val r = try {
-                                service.reconcile(measurements, force = true)
+                                service.reconcileFromProvider(force = true)
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (e: Exception) {

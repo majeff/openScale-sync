@@ -325,6 +325,100 @@ class ServiceInterfaceTest {
     }
 
     @Test
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    fun providerReconcileReadsAfterAnInFlightExportCompletes() = runTest {
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        backend.beforeWrite = { entered.complete(Unit); release.await() }
+        val other = FakeBackend(ctx, prefs).apply {
+            openScaleDataService = openScale
+            viewModel().setSelectedUserId(1)
+        }
+        val insert = async { backend.submit(backend.pendingOp("insert", m(7, 1000))) }
+        entered.await()
+        val reconcile = async { other.reconcileFromProvider() }
+        runCurrent()
+        openScale.put(m(7, 1000))
+        release.complete(Unit)
+        assertTrue(insert.await() is SyncResult.Success)
+        assertEquals(1, (reconcile.await() as SyncResult.Success).data.unchanged)
+        assertTrue(other.wire.isEmpty())
+    }
+
+    @Test
+    fun providerReconcileRejectsReadFailureWithoutDeleting() = runTest {
+        backend.viewModel().setSelectedUserId(1)
+        backend.submit(backend.pendingOp("insert", m(7, 1000)))
+        openScale.readFails = true
+        backend.wire.clear()
+
+        assertTrue(backend.reconcileFromProvider() is SyncResult.Failure)
+        assertTrue(backend.wire.isEmpty())
+        assertTrue(backend.deletedMeasurementIds.isEmpty())
+    }
+
+    @Test
+    fun providerReconcileRespectsSingleAndMultiUserScope() = runTest {
+        openScale.put(m(7, 1000, user = 1), m(8, 2000, user = 2))
+        backend.viewModel().setSelectedUserId(1)
+        assertTrue(backend.reconcileFromProvider() is SyncResult.Success)
+        assertEquals(listOf("insert#7@1000"), backend.wire)
+
+        val multi = FakeBackend(ctx, prefs, name = "MultiUserSnapshot", multiUser = true).apply {
+            openScaleDataService = openScale
+        }
+        ctx.getSharedPreferences("export_ledger_MultiUserSnapshot", Context.MODE_PRIVATE).edit().clear().commit()
+        assertTrue(multi.reconcileFromProvider() is SyncResult.Success)
+        assertEquals(listOf("insert#7@1000", "insert#8@2000"), multi.wire)
+    }
+
+    @Test
+    fun providerReconcileDoesNotDeleteOtherUsersWhenSelectionChanges() = runTest {
+        openScale.put(m(7, 1000, user = 1), m(8, 2000, user = 2))
+        backend.viewModel().setSelectedUserId(1)
+        backend.reconcileFromProvider()
+        backend.wire.clear()
+
+        backend.viewModel().setSelectedUserId(2)
+        assertTrue(backend.reconcileFromProvider() is SyncResult.Success)
+        assertEquals(listOf("insert#8@2000"), backend.wire)
+        assertTrue(backend.deletedMeasurementIds.isEmpty())
+    }
+
+    @Test
+    fun providerReconcileDistinguishesMissingSelectedUserFromEmptyHistory() = runTest {
+        backend.viewModel().setSelectedUserId(1)
+        backend.submit(backend.pendingOp("insert", m(7, 1000)))
+        backend.wire.clear()
+        assertTrue(backend.reconcileFromProvider() is SyncResult.Failure)
+        assertTrue(backend.wire.isEmpty())
+
+        openScale.emptyUsers += 1
+        assertTrue(backend.reconcileFromProvider() is SyncResult.Success)
+        assertEquals(listOf("delete@1000/u1"), backend.wire)
+    }
+
+    @Test
+    fun providerReconcileAbortsAllUsersWhenAnySnapshotFails() = runTest {
+        val multi = FakeBackend(ctx, prefs, name = "PartialSnapshot", multiUser = true).apply {
+            openScaleDataService = object : OpenScaleDataProvider(ctx, prefs) {
+                override fun getUsers() = listOf(OpenScaleUser(1, "Alice"), OpenScaleUser(2, "Bob"))
+                override fun getMeasurements(openScaleUser: OpenScaleUser): List<OpenScaleMeasurement> =
+                    if (openScaleUser.id == 1) listOf(m(7, 1000))
+                    else throw IllegalStateException("snapshot unavailable")
+            }
+        }
+        ctx.getSharedPreferences("export_ledger_PartialSnapshot", Context.MODE_PRIVATE).edit().clear().commit()
+        multi.submit(multi.pendingOp("insert", m(7, 1000)))
+        multi.submit(multi.pendingOp("insert", m(8, 2000, user = 2)))
+        multi.wire.clear()
+
+        assertTrue(multi.reconcileFromProvider() is SyncResult.Failure)
+        assertTrue(multi.wire.isEmpty())
+        assertTrue(multi.deletedMeasurementIds.isEmpty())
+    }
+
+    @Test
     fun staleCategoryAbsenceAndInvalidPresentValueNeverDelete() = runTest {
         backend.useGlucoseCategory()
         openScale.providerApiVersion = 6

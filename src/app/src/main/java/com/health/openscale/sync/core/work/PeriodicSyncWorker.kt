@@ -63,12 +63,6 @@ class PeriodicSyncWorker(
         }
 
         val services = BackendRegistry.create(applicationContext, prefs)
-        // Never emptyList(): reconcile() deletes what is missing from the list it is given, so a
-        // failed read would wipe the destination's history instead of skipping one cycle.
-        val allUsers = runCatching { dataProvider.getUsers() }.getOrElse { return Result.retry() }
-        var allMeasurements = runCatching { allUsers.flatMap { dataProvider.getMeasurements(it) } }
-            .getOrElse { return Result.retry() }
-
         var anyFailure = false
         try {
             val enabled = services.filter { it.viewModel().syncEnabled.value }
@@ -81,13 +75,11 @@ class PeriodicSyncWorker(
             // other one imported in this same run, whatever their order, and whatever came from a
             // backend is known as the source's before anything is exported to it.
             val importFailed = HashSet<ServiceInterface>()
-            var imported = 0
             for (service in enabled.filter { it.importEnabled() }) {
                 val vm = service.viewModel()
                 when (val r = runCatching { service.runInbound(vm.selectedUserId.value) }.getOrNull()) {
                     is SyncResult.Failure, null -> { anyFailure = true; importFailed += service }
                     is SyncResult.Success -> if (r.data.total > 0) {
-                        imported += r.data.total
                         Timber.d(
                             "%s: imported %d new and enriched %d existing measurement(s)",
                             vm.getName(), r.data.imported, r.data.updated
@@ -95,20 +87,17 @@ class PeriodicSyncWorker(
                     }
                 }
             }
-            // A failed re-read keeps the older list: it only lacks the new measurements, none of
-            // which a ledger knows yet, so reconcile cannot take them as deleted.
-            if (imported > 0) {
-                allMeasurements = runCatching { allUsers.flatMap { dataProvider.getMeasurements(it) } }
-                    .getOrDefault(allMeasurements)
-            }
-
             // Phase 2, outbound. A backend whose import failed waits for the next run.
             for (service in enabled.filter { it.exportEnabled() && it !in importFailed }) {
-                val vm = service.viewModel()
-                val measurements = if (service.isMultiUser) allMeasurements
-                    else allMeasurements.filter { it.userId == vm.selectedUserId.value }
-                val r = runCatching { service.reconcile(measurements) }.getOrNull()
-                if (r is SyncResult.Failure) anyFailure = true
+                val r = try {
+                    service.reconcileFromProvider()
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Timber.e(e, "%s.reconcile() threw", service.viewModel().getName())
+                    null
+                }
+                if (r !is SyncResult.Success) anyFailure = true
             }
         } finally {
             services.forEach { runCatching { it.close() } }

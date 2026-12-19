@@ -312,26 +312,10 @@ abstract class ServiceInterface (
             viewModel().setLastSync(Instant.now())
             return FullSyncStats(imported = imported)
         }
-        // Read after the import, so what it just added goes out to this backend as well. Multi-user
-        // backends sync all users; single-user backends only their selected user.
-        val selectedUserId = viewModel().selectedUserId.value
-        val measurements = try {
-            withContext(Dispatchers.IO) {   // blocking openScale reads, the whole history
-                val allUsers = openScaleDataService.getUsers()
-                val users = if (isMultiUser) allUsers else allUsers.filter { it.id == selectedUserId }
-                users.flatMap { openScaleDataService.getMeasurements(it) }
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Timber.e(e, "%s: cannot read openScale -> aborting full sync", viewModel().getName())
-            setErrorMessage(SyncResult.Failure(SyncResult.ErrorType.API_ERROR, null, e))
-            return null
-        }
         // Manual full sync → force, see [reconcile]. Nothing a backend does may reach the click
         // handler as a throw — that is a crash screen, not a sync error (issues #34/#35).
         val result = try {
-            reconcile(measurements, force = true)
+            reconcileFromProvider(force = true)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -471,7 +455,38 @@ abstract class ServiceInterface (
         }
     }
 
-    private suspend fun reconcileLocked(current: List<OpenScaleMeasurement>, force: Boolean): SyncResult<ReconcileStats> {
+    // 鎖內重新讀取快照，避免等待其他同步操作時使用過期資料。
+    suspend fun reconcileFromProvider(force: Boolean = false): SyncResult<ReconcileStats> =
+        exportLock.withLock {
+            if (!::openScaleDataService.isInitialized) {
+                return@withLock SyncResult.Failure(SyncResult.ErrorType.API_ERROR, "openScale provider unavailable")
+            }
+            val selectedUserId = viewModel().selectedUserId.value
+            val current = try {
+                withContext(Dispatchers.IO) {
+                    val users = openScaleDataService.getUsers()
+                    val scopedUsers = if (isMultiUser) users else {
+                        val selected = users.singleOrNull { it.id == selectedUserId }
+                            ?: throw IllegalStateException("Selected openScale user is unavailable")
+                        listOf(selected)
+                    }
+                    scopedUsers
+                        .flatMap { openScaleDataService.getMeasurements(it) }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Timber.e(e, "%s: cannot read openScale -> aborting reconcile", viewModel().getName())
+                return@withLock SyncResult.Failure(SyncResult.ErrorType.API_ERROR, null, e)
+            }
+            reconcileLocked(current, force, if (isMultiUser) null else selectedUserId)
+        }
+
+    private suspend fun reconcileLocked(
+        current: List<OpenScaleMeasurement>,
+        force: Boolean,
+        scopedUserId: Int? = null
+    ): SyncResult<ReconcileStats> {
         val ledger = ledgerSnapshot()                       // read-only classification base
         val currentIds = current.mapTo(HashSet()) { it.id }
         val changedUsers = HashSet<Int>()                   // userIds with an applied insert/update/move/delete
@@ -598,7 +613,7 @@ abstract class ServiceInterface (
         // Deletes: ids we exported before but openScale no longer has. Per item — the protocols
         // don't batch deletes, and reconcile deletes are rare. submit() forgets them on success.
         for ((id, e) in ledger) {
-            if (id !in currentIds) {
+            if (id !in currentIds && (scopedUserId == null || e.userId == scopedUserId)) {
                 changedUsers += e.userId
                 when (val r = submitLocked(PendingOp("delete", id = id, userId = e.userId, dateMs = e.dateMs))) {
                     is SyncResult.Success -> deletedOk++
