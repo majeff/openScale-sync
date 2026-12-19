@@ -163,6 +163,8 @@ class FakeBackend(
     override val exportsUnchangedImports: Boolean get() = keepsImported
     var acceptsWeightless = false
     override fun supportsWeightlessMeasurement(measurement: OpenScaleMeasurement): Boolean = acceptsWeightless
+    var categoryAbsent: (OpenScaleMeasurement) -> Boolean = { false }
+    override fun isCategoryAbsent(measurement: OpenScaleMeasurement): Boolean = categoryAbsent(measurement)
     var fingerprintProjection: (OpenScaleMeasurement) -> OpenScaleMeasurement = { it }
     override fun fingerprintMeasurement(measurement: OpenScaleMeasurement): OpenScaleMeasurement =
         fingerprintProjection(measurement)

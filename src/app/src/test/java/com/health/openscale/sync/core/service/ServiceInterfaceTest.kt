@@ -96,6 +96,144 @@ class ServiceInterfaceTest {
             )
         )
 
+    private fun mGlucose(id: Int, timeMs: Long, glucose: Float? = 100f) =
+        OpenScaleMeasurement.fromValues(
+            id, 1, Date(timeMs), "",
+            listOf(
+                OpenScaleMeasurementValue("builtin.weight", "Weight", "kg", false, 80f),
+                OpenScaleMeasurementValue("builtin.blood_glucose", "Glucose", "mg/dL", false, glucose)
+            )
+        )
+
+    private fun FakeBackend.useGlucoseCategory() {
+        categoryAbsent = { measurement -> measurement.values.none { it.isBuiltin("BLOOD_GLUCOSE") } }
+    }
+
+    @Test
+    fun categoryAbsenceDeletesOnlyPreviouslyExportedCategoryInBothPaths() = runTest {
+        backend.useGlucoseCategory()
+        openScale.providerApiVersion = 6
+        backend.submit(backend.pendingOp("insert", mGlucose(7, 1000)))
+        backend.submit(backend.pendingOp("insert", mGlucose(8, 2000)))
+        openScale.put(m(7, 1000), m(8, 2000), m(9, 3000))
+        backend.wire.clear()
+
+        assertTrue(backend.submit(backend.pendingOp("update", m(7, 1000))) is SyncResult.Success)
+        val result = backend.reconcile(listOf(m(7, 1000), m(8, 2000), m(9, 3000)))
+
+        assertEquals(listOf("delete@1000/u1", "delete@2000/u1"), backend.wire)
+        assertEquals(listOf(7, 8), backend.deletedMeasurementIds)
+        assertEquals(1, (result as SyncResult.Success).data.deleted)
+        assertTrue(openScale.measurements.values.all { it.hasValidWeight() })
+    }
+
+    @Test
+    fun categoryAbsenceRequiresCompleteSnapshotCapabilityAndKeepsRetry() = runTest {
+        backend.useGlucoseCategory()
+        backend.submit(backend.pendingOp("insert", mGlucose(7, 1000)))
+        openScale.put(m(7, 1000))
+        backend.wire.clear()
+
+        for (version in listOf(5, null)) {
+            openScale.providerApiVersion = version
+            assertTrue(backend.submit(backend.pendingOp("update", m(7, 1000))) is SyncResult.Failure)
+            assertTrue(backend.wire.isEmpty())
+            assertEquals(1, backend.pendingRetryCount())
+        }
+        openScale.providerApiVersion = 6
+        backend.retryPending()
+        assertEquals(listOf("delete@1000/u1"), backend.wire)
+        assertEquals(0, backend.pendingRetryCount())
+    }
+
+    @Test
+    fun categoryDeleteFailureSurvivesRestartAndRechecksRestoredValues() = runTest {
+        backend.useGlucoseCategory()
+        openScale.providerApiVersion = 6
+        backend.submit(backend.pendingOp("insert", mGlucose(7, 1000)))
+        openScale.put(m(7, 1000))
+        backend.scripted.addLast(SyncResult.Failure(SyncResult.ErrorType.API_ERROR))
+        backend.submit(backend.pendingOp("update", m(7, 1000)))
+        assertEquals(1, backend.pendingRetryCount())
+
+        openScale.put(mGlucose(7, 1000, 110f))
+        val restarted = FakeBackend(ctx, prefs).apply {
+            useGlucoseCategory()
+            openScaleDataService = openScale
+        }
+        restarted.retryPending()
+        assertEquals(listOf("update#7@1000"), restarted.wire)
+        assertEquals(0, restarted.pendingRetryCount())
+    }
+
+    @Test
+    fun categoryDeleteRetriesAfterRestartWithoutAffectingOtherBackend() = runTest {
+        backend.useGlucoseCategory()
+        openScale.providerApiVersion = 6
+        val weightBackend = FakeBackend(ctx, prefs, name = "WeightCategory").apply {
+            openScaleDataService = openScale
+        }
+        ctx.getSharedPreferences("export_ledger_WeightCategory", Context.MODE_PRIVATE).edit().clear().commit()
+        ctx.getSharedPreferences("retry_queue_WeightCategory", Context.MODE_PRIVATE).edit().clear().commit()
+        backend.submit(backend.pendingOp("insert", mGlucose(7, 1000)))
+        weightBackend.submit(weightBackend.pendingOp("insert", mGlucose(7, 1000)))
+        openScale.put(m(7, 1000))
+        backend.scripted.addLast(SyncResult.Failure(SyncResult.ErrorType.API_ERROR))
+        backend.submit(backend.pendingOp("update", m(7, 1000)))
+        assertEquals(1, backend.pendingRetryCount())
+
+        val restarted = FakeBackend(ctx, prefs).apply {
+            useGlucoseCategory()
+            openScaleDataService = openScale
+        }
+        openScale.readFails = true
+        restarted.retryPending()
+        assertTrue(restarted.wire.isEmpty())
+        assertEquals(1, restarted.pendingRetryCount())
+        openScale.readFails = false
+        restarted.retryPending()
+        assertEquals(listOf("delete@1000/u1"), restarted.wire)
+        assertEquals(0, restarted.pendingRetryCount())
+
+        weightBackend.wire.clear()
+        weightBackend.reconcile(listOf(m(7, 1000)))
+        assertTrue(weightBackend.deletedMeasurementIds.isEmpty())
+        assertEquals(listOf("update#7@1000"), weightBackend.wire)
+    }
+
+    @Test
+    fun categoryRemovalAfterPartiallyCompletedMoveDoesNotDeleteTwice() = runTest {
+        backend.useGlucoseCategory()
+        openScale.providerApiVersion = 6
+        backend.submit(backend.pendingOp("insert", mGlucose(7, 1000)))
+        backend.scripted.addLast(SyncResult.Success(Unit))
+        backend.scripted.addLast(SyncResult.Failure(SyncResult.ErrorType.API_ERROR))
+        backend.submit(backend.pendingOp("update", mGlucose(7, 2000)))
+        openScale.put(m(7, 2000))
+        backend.wire.clear()
+
+        val result = backend.reconcile(listOf(m(7, 2000))) as SyncResult.Success
+        assertTrue(backend.wire.isEmpty())
+        assertEquals(0, result.data.deleted)
+        assertEquals(1, result.data.unchanged)
+    }
+
+    @Test
+    fun staleCategoryAbsenceAndInvalidPresentValueNeverDelete() = runTest {
+        backend.useGlucoseCategory()
+        openScale.providerApiVersion = 6
+        backend.submit(backend.pendingOp("insert", mGlucose(7, 1000)))
+        openScale.put(mGlucose(7, 1000))
+        backend.wire.clear()
+        assertTrue(backend.submit(backend.pendingOp("update", m(7, 1000))) is SyncResult.Success)
+        assertTrue(backend.wire.isEmpty())
+
+        backend.invalidIds += 7
+        openScale.put(mGlucose(7, 1000, null))
+        assertTrue(backend.submit(backend.pendingOp("update", mGlucose(7, 1000, null))) is SyncResult.Failure)
+        assertTrue(backend.deletedMeasurementIds.isEmpty())
+    }
+
     @Test
     fun weightlessInboundPropagatesCancellationDuringProviderVersionCheck() = runTest {
         val b = inboundBackend()

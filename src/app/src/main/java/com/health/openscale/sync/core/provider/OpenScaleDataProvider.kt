@@ -61,6 +61,7 @@ open class OpenScaleDataProvider(
          *  `identity`; the legacy key/typeId pair is no longer emitted by openScale). */
         const val MIN_API_VERSION = 3
         const val WEIGHTLESS_INSERT_API_VERSION = 5
+        const val COMPLETE_SNAPSHOT_API_VERSION = 6
 
         /** The openScale release that first serves [MIN_API_VERSION]. Only ever shown to the user
          *  ("update to 3.1.3 or newer") — the gate itself compares API versions, never this string.

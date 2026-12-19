@@ -202,6 +202,9 @@ abstract class ServiceInterface (
     /** Opting in requires the backend to omit the missing-weight sentinel from its payload. */
     protected open fun supportsWeightlessMeasurement(measurement: OpenScaleMeasurement): Boolean = false
 
+    // 僅分類服務可覆寫；部分欄位無效不等同於整個分類不存在。
+    protected open fun isCategoryAbsent(measurement: OpenScaleMeasurement): Boolean = false
+
     private fun canExportMeasurement(measurement: OpenScaleMeasurement): Boolean =
         measurement.hasValidWeight() ||
             (measurement.weight == 0f && measurement.values.none { it.isBuiltin("WEIGHT") } &&
@@ -465,9 +468,14 @@ abstract class ServiceInterface (
         val inserts = ArrayList<OpenScaleMeasurement>()
         val updates = ArrayList<OpenScaleMeasurement>()
         val moves = ArrayList<Pair<OpenScaleMeasurement, LedgerEntry>>()
+        val absentCategories = ArrayList<OpenScaleMeasurement>()
         var unchanged = 0
         var skippedUnsupported = 0
         for (m in current) {
+            if (isCategoryAbsent(m)) {
+                if (ledger.containsKey(m.id)) absentCategories += m else unchanged++
+                continue
+            }
             // Its id stays in currentIds above, so the skip is NOT read as a deletion — openScale
             // still holds the row, we just cannot put it on the wire.
             if (!canExportMeasurement(m)) {
@@ -501,6 +509,37 @@ abstract class ServiceInterface (
         var updatedOk = 0
         var deletedOk = 0
         var skipped = skippedUnsupported
+
+        for (m in absentCategories) {
+            val before = ledgerEntry(m.id)
+            when (val r = submit(pendingOp("update", m))) {
+                is SyncResult.Success -> {
+                    val after = ledgerEntry(m.id)
+                    when {
+                        before?.oldRecordDeleted == true && after == null -> unchanged++
+                        before != null && after == null -> {
+                            deletedOk++
+                            changedUsers += before.userId
+                        }
+                        before?.oldRecordDeleted == true && after != null -> {
+                            insertedOk++
+                            changedUsers += m.userId
+                        }
+                        before != null && after != null && before.dateMs != after.dateMs -> {
+                            movedOk++
+                            changedUsers += m.userId
+                        }
+                        after != before -> {
+                            updatedOk++
+                            changedUsers += m.userId
+                        }
+                        else -> unchanged++
+                    }
+                }
+                is SyncResult.Failure ->
+                    if (r.errorType == SyncResult.ErrorType.INVALID_DATA) skipped++ else failure = r
+            }
+        }
 
         // 舊紀錄確認刪除後才寫入新時間，失敗時保留狀態供重試。
         for ((m, _) in moves) {
@@ -557,7 +596,7 @@ abstract class ServiceInterface (
         // so the periodic worker doesn't rewrite unchanged snapshots every run. Best-effort.
         val snapshotUsers = if (force) current.mapTo(HashSet()) { it.userId } else changedUsers
         if (snapshotUsers.isNotEmpty()) {
-            runCatching { onReconciled(current.filter { canExportMeasurement(it) && !isImported(it) }, snapshotUsers) }
+            runCatching { onReconciled(current.filter { !isCategoryAbsent(it) && canExportMeasurement(it) && !isImported(it) }, snapshotUsers) }
                 .onFailure { Timber.w(it, "onReconciled hook failed") }
         }
 
@@ -936,7 +975,7 @@ abstract class ServiceInterface (
         // the queue, so correcting the measurement in openScale is enough to get it synced.
         if (op.type == "insert" || op.type == "update") {
             val m = op.toMeasurement()
-            if (!canExportMeasurement(m)) {
+            if (!isCategoryAbsent(m) && !canExportMeasurement(m)) {
                 Timber.w("%s: refusing %s of unsupported measurement id=%d",
                     viewModel().getName(), op.type, op.id)
                 return SyncResult.Failure(SyncResult.ErrorType.INVALID_DATA, "measurement is not supported by this backend")
@@ -960,7 +999,9 @@ abstract class ServiceInterface (
      * (issues #34 and #35).
      */
     private suspend fun dispatch(op: PendingOp): SyncResult<Unit> = try {
-        if ((op.type == "insert" || op.type == "update") && !canExportMeasurement(op.toMeasurement())) {
+        if ((op.type == "insert" || op.type == "update") && isCategoryAbsent(op.toMeasurement())) {
+            dispatchAbsentCategory(op)
+        } else if ((op.type == "insert" || op.type == "update") && !canExportMeasurement(op.toMeasurement())) {
             SyncResult.Failure(SyncResult.ErrorType.INVALID_DATA, "measurement is not supported by this backend")
         } else {
             dispatchOp(op)
@@ -970,6 +1011,36 @@ abstract class ServiceInterface (
     } catch (e: Exception) {
         Timber.e(e, "%s.%s() threw", viewModel().getName(), op.type)
         SyncResult.Failure(SyncResult.ErrorType.UNKNOWN_ERROR, null, e)
+    }
+
+    private suspend fun dispatchAbsentCategory(op: PendingOp): SyncResult<Unit> {
+        val previous = ledgerEntry(op.id) ?: return SyncResult.Success(Unit)
+        if (!::openScaleDataService.isInitialized) {
+            return SyncResult.Failure(SyncResult.ErrorType.API_ERROR, "openScale provider unavailable")
+        }
+        val latest = withContext(Dispatchers.IO) {
+            val version = openScaleDataService.getApiVersion()
+            if (version == null || version < OpenScaleDataProvider.COMPLETE_SNAPSHOT_API_VERSION) {
+                throw IllegalStateException("openScale does not support complete measurement snapshots")
+            }
+            val matches = openScaleDataService.getUsers()
+                .flatMap { openScaleDataService.getMeasurements(it) }
+                .filter { it.id == op.id }
+            check(matches.size <= 1) { "Measurement ID appears under multiple users" }
+            matches.singleOrNull()
+        }
+        if (latest != null && latest.userId != previous.userId) {
+            return SyncResult.Failure(SyncResult.ErrorType.API_ERROR, "Measurement changed user")
+        }
+        if (ledgerEntry(op.id) != previous) {
+            return SyncResult.Failure(SyncResult.ErrorType.API_ERROR, "Export state changed during snapshot read")
+        }
+        if (latest != null && !isCategoryAbsent(latest)) {
+            if (!previous.oldRecordDeleted && previous.dateMs == latest.date.time &&
+                previous.hash == contentHash(latest)) return SyncResult.Success(Unit)
+            return dispatch(pendingOp("update", latest))
+        }
+        return dispatchWire(PendingOp("delete", op.id, previous.userId, previous.dateMs))
     }
 
     /**
