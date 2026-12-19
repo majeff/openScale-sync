@@ -27,6 +27,7 @@ import com.health.openscale.sync.core.sync.DriveArchive
 import com.health.openscale.sync.core.sync.DriveSync
 import com.health.openscale.sync.gui.components.SyncDirectionSelector
 import com.health.openscale.sync.gui.components.UserScopeSection
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import java.util.Date
@@ -40,6 +41,7 @@ class GoogleDriveService(
     private val authorizationClient = Identity.getAuthorizationClient(context)
     private var accessToken: String? = null
     private lateinit var authorizationLauncher: ActivityResultLauncher<IntentSenderRequest>
+    private var pendingAuthorization: CompletableDeferred<String?>? = null
     private val driveSync = DriveSync(
         OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
@@ -85,7 +87,7 @@ class GoogleDriveService(
         SyncResult.Failure(SyncResult.ErrorType.API_ERROR, error.message, error)
 
     override suspend fun readInbound(userId: Int, sinceMs: Long): List<InboundMeasurement> {
-        if (accessToken.isNullOrBlank()) authorize()
+        if (accessToken.isNullOrBlank()) authorize(interactive = false)
         val measurements = driveSync.downloadArchives().flatMap(DriveArchive::toMeasurements)
             .filter { it.date.time >= sinceMs }
         return DriveArchive.mergeFragments(measurements).map { measurement ->
@@ -107,9 +109,13 @@ class GoogleDriveService(
                 val authorization = if (data != null) authorizationClient.getAuthorizationResultFromIntent(data) else null
                 accessToken = authorization?.accessToken
                 viewModel.setConnected(!accessToken.isNullOrBlank())
+                pendingAuthorization?.complete(accessToken)
+                pendingAuthorization = null
                 if (accessToken == null) setErrorMessage(context.getString(R.string.drive_not_authorized))
             } catch (error: ApiException) {
                 viewModel.setConnected(false)
+                pendingAuthorization?.completeExceptionally(error)
+                pendingAuthorization = null
                 setErrorMessage(error.message ?: context.getString(R.string.drive_not_authorized))
             }
         }
@@ -121,29 +127,34 @@ class GoogleDriveService(
             throw IllegalStateException(context.getString(R.string.drive_open_settings_to_authorize))
         }
         viewModel.setAuthorizing(true)
+        val deferred = CompletableDeferred<String?>()
         authorizationClient.authorize(
             AuthorizationRequest.builder()
                 .setRequestedScopes(listOf(Scope(APP_DATA_SCOPE)))
                 .build()
         ).addOnSuccessListener { result ->
             if (result.hasResolution()) {
-                if (interactive && ::authorizationLauncher.isInitialized) {
-                    result.pendingIntent?.let {
-                        authorizationLauncher.launch(IntentSenderRequest.Builder(it.intentSender).build())
-                    } ?: viewModel.setAuthorizing(false)
+                val intent = result.pendingIntent
+                if (interactive && ::authorizationLauncher.isInitialized && intent != null) {
+                    pendingAuthorization = deferred
+                    authorizationLauncher.launch(IntentSenderRequest.Builder(intent.intentSender).build())
                 } else {
                     viewModel.setAuthorizing(false)
+                    deferred.complete(null)
                 }
             } else {
                 accessToken = result.accessToken
                 viewModel.setConnected(!accessToken.isNullOrBlank())
                 viewModel.setAuthorizing(false)
+                deferred.complete(accessToken)
             }
         }.addOnFailureListener { error ->
             viewModel.setConnected(false)
             viewModel.setAuthorizing(false)
+            deferred.completeExceptionally(error)
             setErrorMessage(error.message ?: context.getString(R.string.drive_not_authorized))
         }
+        deferred.await()
     }
 
     private fun markChanged(): SyncResult<Unit> = SyncResult.Success(Unit)
