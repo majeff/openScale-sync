@@ -18,7 +18,12 @@
 package com.health.openscale.sync.core.datatypes
 
 import androidx.annotation.Keep
+import com.google.gson.Strictness
+import com.google.gson.stream.JsonReader
+import com.google.gson.stream.JsonToken
 import org.json.JSONArray
+import java.io.IOException
+import java.io.StringReader
 import java.util.Date
 
 /**
@@ -81,6 +86,67 @@ data class OpenScaleMeasurementValue(
                     )
                 }
             }.getOrElse { emptyList() }
+        }
+
+        fun parseRequiredList(json: String?): List<OpenScaleMeasurementValue> {
+            require(!json.isNullOrBlank()) { "Measurement values are missing" }
+            try {
+                JsonReader(StringReader(json)).use { reader ->
+                    reader.strictness = Strictness.STRICT
+                    val identities = HashSet<String>()
+                    val values = ArrayList<OpenScaleMeasurementValue>()
+                    reader.beginArray()
+                    while (reader.hasNext()) {
+                        var identity: String? = null
+                        var name = ""
+                        var unit = ""
+                        var derived = false
+                        var number: Float? = null
+                        var text: String? = null
+                        val fields = HashSet<String>()
+                        reader.beginObject()
+                        while (reader.hasNext()) {
+                            val field = reader.nextName()
+                            require(fields.add(field)) { "Duplicate measurement field: $field" }
+                            when (field) {
+                                "identity", "name", "unit", "text" -> {
+                                    require(reader.peek() == JsonToken.STRING) { "Invalid measurement field: $field" }
+                                    val value = reader.nextString()
+                                    when (field) {
+                                        "identity" -> identity = value
+                                        "name" -> name = value
+                                        "unit" -> unit = value
+                                        "text" -> text = value
+                                    }
+                                }
+                                "isDerived" -> {
+                                    require(reader.peek() == JsonToken.BOOLEAN) { "Invalid measurement flag" }
+                                    derived = reader.nextBoolean()
+                                }
+                                "value" -> {
+                                    require(reader.peek() == JsonToken.NUMBER) { "Invalid measurement number" }
+                                    val value = reader.nextDouble()
+                                    require(value.isFinite() && value.toFloat().isFinite()) { "Non-finite measurement number" }
+                                    number = value.toFloat()
+                                }
+                                else -> reader.skipValue()
+                            }
+                        }
+                        reader.endObject()
+                        require(!identity.isNullOrBlank() && identities.add(identity)) {
+                            "Missing or duplicate measurement identity"
+                        }
+                        values.add(OpenScaleMeasurementValue(identity, name, unit, derived, number, text))
+                    }
+                    reader.endArray()
+                    require(reader.peek() == JsonToken.END_DOCUMENT) { "Trailing measurement data" }
+                    return values
+                }
+            } catch (e: IOException) {
+                throw IllegalArgumentException("Invalid measurement values", e)
+            } catch (e: IllegalStateException) {
+                throw IllegalArgumentException("Invalid measurement values", e)
+            }
         }
     }
 }

@@ -159,11 +159,21 @@ class SyncService : Service() {
             return
         }
 
-        val mode = intent?.extras?.getString("mode") ?: "none"
-        if (mode !in setOf("insert", "update", "delete", "clear", "changed")) {
-            Timber.w("Unknown mode='%s' -> ignoring", mode)
+        val requestedMode = intent?.extras?.getString("mode") ?: "none"
+        if (requestedMode !in setOf("insert", "update", "delete", "clear", "changed")) {
+            Timber.w("Unknown mode='%s' -> ignoring", requestedMode)
             return
         }
+        val eventValues = if (requestedMode == "insert" || requestedMode == "update") {
+            try {
+                OpenScaleMeasurementValue.parseRequiredList(intent?.getStringExtra("values"))
+            } catch (e: IllegalArgumentException) {
+                Timber.e(e, "Invalid measurement event; reconciling against openScale instead")
+                null
+            }
+        } else null
+        val mode = if ((requestedMode == "insert" || requestedMode == "update") && eventValues == null)
+            "changed" else requestedMode
 
         coroutineScope {
             for (syncService in syncServiceList) {
@@ -188,7 +198,7 @@ class SyncService : Service() {
                         Timber.d("SyncService %s id=%d userId=%d date=%s", mode, id, userId, date)
 
                         if (syncService.shouldSync(userId)) {
-                            val values = OpenScaleMeasurementValue.parseList(intent?.getStringExtra("values"))
+                            val values = checkNotNull(eventValues)
                             launch {
                                 val m = OpenScaleMeasurement.fromValues(
                                     id, userId, date, userMap[userId] ?: "", values,

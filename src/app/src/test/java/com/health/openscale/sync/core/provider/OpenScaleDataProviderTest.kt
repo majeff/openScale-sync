@@ -21,7 +21,9 @@ import android.content.ContentProvider
 import android.content.ContentValues
 import android.content.Context
 import android.database.Cursor
+import android.database.MatrixCursor
 import android.net.Uri
+import com.health.openscale.sync.core.datatypes.OpenScaleUser
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -36,10 +38,13 @@ import org.robolectric.shadows.ShadowContentResolver
 class CapturingMeasurementProvider : ContentProvider() {
     lateinit var lastValues: ContentValues
     var failWrite = false
+    var columns = arrayOf("_ID", "datetime", "values_json")
+    var rows: List<Array<Any?>> = emptyList()
     override fun onCreate() = true
     override fun getType(uri: Uri): String? = null
     override fun query(uri: Uri, projection: Array<out String>?, selection: String?,
-        selectionArgs: Array<out String>?, sortOrder: String?): Cursor? = null
+        selectionArgs: Array<out String>?, sortOrder: String?): Cursor =
+        MatrixCursor(columns).apply { rows.forEach { addRow(it) } }
     override fun insert(uri: Uri, values: ContentValues?): Uri? {
         if (failWrite) throw SecurityException("provider denied write")
         lastValues = ContentValues(requireNotNull(values))
@@ -57,6 +62,42 @@ class CapturingMeasurementProvider : ContentProvider() {
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class)
 class OpenScaleDataProviderTest {
+    @Test
+    fun incompleteSnapshotsAreRejectedEvenAfterValidRowsOrWithNoRows() {
+        val context = RuntimeEnvironment.getApplication()
+        val receiver = Robolectric.buildContentProvider(CapturingMeasurementProvider::class.java).create().get()
+        ShadowContentResolver.registerProviderInternal("com.health.openscale.provider", receiver)
+        val provider = OpenScaleDataProvider(context, context.getSharedPreferences("provider_test", Context.MODE_PRIVATE), "com.health.openscale")
+        val user = OpenScaleUser(1, "Alice")
+
+        fun rejects(block: () -> Unit) {
+            try {
+                block()
+                org.junit.Assert.fail("Expected incomplete snapshot to be rejected")
+            } catch (_: OpenScaleUnavailableException) {
+            }
+        }
+
+        receiver.rows = listOf(arrayOf(1, 1000L, "[]"), arrayOf(2, 2000L, "[{}]"))
+        rejects { provider.getMeasurements(user) }
+        receiver.rows = listOf(arrayOf(1, 1000L, null))
+        rejects { provider.getMeasurements(user) }
+        receiver.columns = arrayOf("_ID", "datetime")
+        receiver.rows = emptyList()
+        rejects { provider.getMeasurements(user) }
+        receiver.columns = arrayOf("_ID")
+        rejects { provider.getUsers() }
+        receiver.columns = arrayOf("_ID", "username")
+        receiver.rows = listOf(arrayOf(1, "Alice"), arrayOf(null, "Bob"))
+        rejects { provider.getUsers() }
+
+        receiver.columns = arrayOf("_ID", "datetime", "values_json")
+        receiver.rows = listOf(arrayOf(1, 1000L, "[]"))
+        assertTrue(provider.getMeasurements(user).single().values.isEmpty())
+        receiver.rows = emptyList()
+        assertTrue(provider.getMeasurements(user).isEmpty())
+    }
+
     @Test
     fun weightlessWritesOmitWeightWhileLegacyWritesKeepIt() {
         val context = RuntimeEnvironment.getApplication()

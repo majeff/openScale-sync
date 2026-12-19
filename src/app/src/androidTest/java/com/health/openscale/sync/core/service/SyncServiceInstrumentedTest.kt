@@ -141,9 +141,17 @@ class SyncServiceInstrumentedTest {
 
     @Test
     fun insert_withGarbageValues_doesNotCrash() {
-        // Unparseable values leave the measurement without a weight, which submit() refuses.
         start("mode" to "insert", "id" to 7, "userId" to 1, "date" to 1000L, "values" to "not-json")
         assertNoDispatch()
+    }
+
+    @Test
+    fun update_withMissingValues_reconcilesProviderInsteadOfDispatchingPartialEvent() {
+        provider.userList = listOf(OpenScaleUser(1, "Alice"))
+        provider.measurementsByUser = mapOf(1 to listOf(m(7, 1000)))
+        start("mode" to "update", "id" to 7, "userId" to 1, "date" to 1000L)
+        val backend = awaitWire { it.contains("insert#7@1000") }
+        assertTrue(snapshot(backend).none { it.startsWith("update#") })
     }
 
     @Test
