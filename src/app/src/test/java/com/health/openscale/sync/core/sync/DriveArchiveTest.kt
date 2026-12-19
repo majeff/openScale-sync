@@ -64,6 +64,21 @@ class DriveArchiveTest {
     }
 
     @Test
+    fun mergeFragments_reassemblesOneMeasurementPerTimestamp() {
+        val time = LocalDate.parse("2025-03-04").atStartOfDay(utc).toInstant().toEpochMilli()
+        val fragments = listOf(
+            OpenScaleMeasurement.fromValues(9, 3, Date(time), "", body()),
+            OpenScaleMeasurement.fromValues(9, 3, Date(time), "", clinical())
+        )
+
+        val merged = DriveArchive.mergeFragments(fragments)
+
+        assertEquals(1, merged.size)
+        assertEquals(4, merged.single().values.size)
+        assertEquals(80f, merged.single().weight)
+    }
+
+    @Test
     fun decode_restoresMeasurements() {
         val original = measurement(9, 3, "2025-03-04", body())
         val archive = DriveArchive.split(listOf(original), utc).single()

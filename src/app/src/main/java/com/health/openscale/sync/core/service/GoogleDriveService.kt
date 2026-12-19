@@ -86,16 +86,16 @@ class GoogleDriveService(
 
     override suspend fun readInbound(userId: Int, sinceMs: Long): List<InboundMeasurement> {
         if (accessToken.isNullOrBlank()) authorize()
-        return driveSync.downloadArchives().flatMap(DriveArchive::toMeasurements)
+        val measurements = driveSync.downloadArchives().flatMap(DriveArchive::toMeasurements)
             .filter { it.date.time >= sinceMs }
-            .map { measurement ->
-                InboundMeasurement(
-                    timeMs = measurement.date.time,
-                    weightKg = null,
-                    valuesJson = com.google.gson.Gson().toJson(measurement.values),
-                    userId = measurement.userId
-                )
-            }
+        return DriveArchive.mergeFragments(measurements).map { measurement ->
+            InboundMeasurement(
+                timeMs = measurement.date.time,
+                weightKg = null,
+                valuesJson = com.google.gson.Gson().toJson(measurement.values),
+                userId = measurement.userId
+            )
+        }
     }
 
     override fun registerActivityResultLauncher(activity: ComponentActivity) {

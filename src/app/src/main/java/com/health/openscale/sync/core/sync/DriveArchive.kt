@@ -88,6 +88,12 @@ object DriveArchive {
         OpenScaleMeasurement.fromValues(entry.id, payload.userId, Date(entry.timeMs), "", entry.values)
     }
 
+    fun mergeFragments(measurements: List<OpenScaleMeasurement>): List<OpenScaleMeasurement> =
+        measurements.groupBy { it.userId to it.date.time }.map { (key, fragments) ->
+            val values = fragments.flatMap { it.values }.distinctBy { it.identity }
+            OpenScaleMeasurement.fromValues(fragments.first().id, key.first, Date(key.second), "", values)
+        }.sortedWith(compareBy<OpenScaleMeasurement> { it.userId }.thenBy { it.date.time })
+
     private fun categoryOf(value: OpenScaleMeasurementValue): String = when (value.identity) {
         "builtin.weight", "builtin.body_fat", "builtin.water", "builtin.muscle", "builtin.bone",
         "builtin.lbm", "builtin.bmi", "builtin.bmr", "builtin.tdee" -> "body"
