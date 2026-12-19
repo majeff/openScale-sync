@@ -89,6 +89,7 @@ class HealthConnectSyncTest {
         var finalPageToken: String? = null
         var failingPageToken: String? = null
         var historyAvailable = true
+        var backgroundAvailable = false
         var featureQueryThrows = false
         var grantedPermissions = emptySet<String>()
 
@@ -114,6 +115,8 @@ class HealthConnectSyncTest {
             override fun getFeatureStatus(feature: Int): Int =
                 if (featureQueryThrows) throw IllegalStateException("scripted feature failure")
                 else if (historyAvailable && feature == HealthConnectFeatures.FEATURE_READ_HEALTH_DATA_HISTORY)
+                    HealthConnectFeatures.FEATURE_STATUS_AVAILABLE
+                else if (backgroundAvailable && feature == HealthConnectFeatures.FEATURE_READ_HEALTH_DATA_IN_BACKGROUND)
                     HealthConnectFeatures.FEATURE_STATUS_AVAILABLE
                 else HealthConnectFeatures.FEATURE_STATUS_UNAVAILABLE
         }

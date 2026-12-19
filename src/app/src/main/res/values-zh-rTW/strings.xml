@@ -83,6 +83,13 @@
     <string name="clinical_glucose_export_only">血糖資料會匯出至 Health Connect，目前不支援匯入。</string>
     <string name="clinical_glucose_disclosure">openScale sync 會將 openScale 的血糖量測及餐別寫入 Health Connect，供其他健康應用程式使用。</string>
     <string name="clinical_glucose_rationale">若啟用血糖同步，血糖量測及餐別會寫入 Health Connect。</string>
+    <string name="clinical_pressure_disclosure_write">openScale sync 會將 openScale 的血壓量測寫入 Health Connect，供其他健康應用程式使用。</string>
+    <string name="clinical_pressure_disclosure_read">openScale sync 會讀取其他應用程式寫入 Health Connect 的血壓量測，並加入所選的 openScale 使用者。</string>
+    <string name="clinical_pressure_rationale_write">若啟用血壓匯出，openScale 血壓量測會寫入 Health Connect。</string>
+    <string name="clinical_pressure_rationale_read">若啟用血壓匯入，其他應用程式的血壓量測會加入所選的 openScale 使用者。是否允許存取較早的歷史資料與定期同步所需的背景讀取，可自行選擇。</string>
+    <string name="clinical_pressure_background_permission">若要在定期同步時匯入血壓，請允許背景存取 Health Connect；未允許仍可在前景同步。</string>
+    <string name="clinical_pressure_history_permission">若要匯入較早的血壓紀錄，請允許存取 Health Connect 歷史資料；未允許仍可同步可存取的近期資料。</string>
+    <string name="clinical_pressure_disclosure_background">若另外允許背景存取，定期同步可在應用程式未開啟時讀取已啟用的 Health Connect 資料，包括血壓。</string>
     <string name="clinical_users_unavailable">無法載入 openScale 使用者。請確認 openScale 存取權限後重新開啟此畫面。</string>
     <string name="mqtt_broker_successful_connected_text">MQTT 代理伺服器連線成功</string>
     <string name="mqtt_server_name_title">伺服器名稱</string>

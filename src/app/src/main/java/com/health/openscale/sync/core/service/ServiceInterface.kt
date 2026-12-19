@@ -1157,6 +1157,7 @@ abstract class ServiceInterface (
     private suspend fun drainQueue() = exportLock.withLock { drainQueueLocked() }
 
     private suspend fun drainQueueLocked() {
+        if (!exportEnabled()) return
         val dirty = dirtyLoad()
         if (dirty.isEmpty()) return
 

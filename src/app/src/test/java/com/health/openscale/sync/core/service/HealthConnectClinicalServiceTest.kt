@@ -21,6 +21,7 @@ import com.health.openscale.sync.core.datatypes.OpenScaleMeasurement
 import com.health.openscale.sync.core.datatypes.OpenScaleMeasurementValue
 import com.health.openscale.sync.core.model.SyncDirection
 import com.health.openscale.sync.core.sync.HealthConnectSyncTest
+import com.health.openscale.sync.core.work.PeriodicSyncWorker
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -59,6 +60,7 @@ class HealthConnectClinicalServiceTest {
         client = HealthConnectSyncTest.FakeHealthConnectClient()
         provider = FakeDataProvider(context, prefs).apply { providerApiVersion = 7 }
         pressure = service(ClinicalCategory.BLOOD_PRESSURE)
+        pressure.viewModel().setSyncDirection(SyncDirection.BOTH)
         glucose = service(ClinicalCategory.BLOOD_GLUCOSE)
     }
 
@@ -109,7 +111,7 @@ class HealthConnectClinicalServiceTest {
     fun registeredGlucoseServiceExportsWithOnlyGlucosePermission() = runTest {
         val services = BackendRegistry.create(context, prefs)
         assertEquals(1, services.count { it is HealthConnectGlucoseService })
-        assertFalse(services.any { it.viewModel().getName() == "Health Connect Blood Pressure" })
+        assertEquals(1, services.count { it is HealthConnectPressureService })
         val service = HealthConnectGlucoseService(context, prefs, client).apply {
             openScaleDataService = provider
             viewModel().setSelectedUserId(1)
@@ -138,6 +140,121 @@ class HealthConnectClinicalServiceTest {
         assertFalse(service.viewModel().allPermissionsGranted.value)
         assertTrue(service.runFullSync() == null)
         assertTrue(client.written.isEmpty())
+    }
+
+    @Test
+    fun registeredPressureUsesDirectionSpecificPermissionsAndOptionalHistory() = runTest {
+        val service = HealthConnectPressureService(context, prefs, client).apply {
+            openScaleDataService = provider
+            viewModel().setSelectedUserId(1)
+        }
+
+        val read = HealthPermission.getReadPermission(BloodPressureRecord::class)
+        val write = HealthPermission.getWritePermission(BloodPressureRecord::class)
+        val history = HealthPermission.PERMISSION_READ_HEALTH_DATA_HISTORY
+        service.viewModel().setSyncDirection(SyncDirection.IMPORT)
+        client.grantedPermissions = setOf(read)
+        service.init()
+        assertTrue(service.viewModel().allPermissionsGranted.value)
+        assertEquals(setOf(read), service.requiredPermissions())
+        assertEquals(setOf(read, history), service.permissionsToRequest())
+
+        service.viewModel().setSyncDirection(SyncDirection.EXPORT)
+        client.grantedPermissions = setOf(write)
+        service.init()
+        assertTrue(service.viewModel().allPermissionsGranted.value)
+        assertEquals(setOf(write), service.permissionsToRequest())
+
+        service.viewModel().setSyncDirection(SyncDirection.BOTH)
+        service.init()
+        assertFalse(service.viewModel().allPermissionsGranted.value)
+        assertEquals(setOf(read, write, history), service.permissionsToRequest())
+    }
+
+    @Test
+    fun pressureDefaultsToImportWithoutRequestingWritePermission() {
+        val freshPrefs = context.getSharedPreferences("pressure_default_direction", Context.MODE_PRIVATE)
+        freshPrefs.edit().clear().commit()
+        val service = HealthConnectPressureService(context, freshPrefs, client)
+        assertEquals(SyncDirection.IMPORT, service.viewModel().syncDirection.value)
+        assertEquals(setOf(HealthPermission.getReadPermission(BloodPressureRecord::class)),
+            service.requiredPermissions())
+    }
+
+    @Test
+    fun registeredPressureFullSyncImportsAndExportsWithoutEchoingTheImport() = runTest {
+        val service = HealthConnectPressureService(context, prefs, client).apply {
+            openScaleDataService = provider
+            viewModel().setSelectedUserId(1)
+            viewModel().setSyncDirection(SyncDirection.BOTH)
+        }
+        client.grantedPermissions = setOf(
+            HealthPermission.getReadPermission(BloodPressureRecord::class),
+            HealthPermission.getWritePermission(BloodPressureRecord::class)
+        )
+        client.readsRejected = false
+        client.stored += BloodPressureRecord(
+            time, null, client.metadataFrom("foreign.app"),
+            Pressure.millimetersOfMercury(120.0), Pressure.millimetersOfMercury(80.0)
+        )
+        provider.put(
+            OpenScaleMeasurement.fromValues(
+                7, 1, Date.from(time), "", listOf(number("builtin.weight", 70f, "kg")), "manual"
+            ),
+            mixed(id = 8).copy(date = Date.from(time.plusSeconds(60)))
+        )
+        service.init()
+
+        assertTrue(service.runFullSync() != null)
+        assertEquals(1, provider.inboundWrites.size)
+        assertEquals(1, client.written.size)
+        val exported = client.written.single().single() as BloodPressureRecord
+        assertEquals("8_blood_pressure", exported.metadata.clientRecordId)
+    }
+
+    @Test
+    fun importOnlyKeepsFailedExportsQueuedUntilExportIsEnabled() = runTest {
+        val reading = mixed()
+        provider.put(reading)
+        client.grantedPermissions = emptySet()
+        assertTrue(pressure.submit(pressure.pendingOp("insert", reading)) is SyncResult.Failure)
+        assertEquals(1, pressure.pendingRetryCount())
+        pressure.viewModel().setSyncDirection(SyncDirection.IMPORT)
+        client.grantedPermissions = setOf(HealthPermission.getWritePermission(BloodPressureRecord::class))
+
+        pressure.init()
+        pressure.retryPending()
+        assertEquals(1, pressure.pendingRetryCount())
+        assertTrue(client.written.isEmpty())
+
+        pressure.viewModel().setSyncDirection(SyncDirection.EXPORT)
+        pressure.retryPending()
+        assertEquals(0, pressure.pendingRetryCount())
+        assertEquals(1, client.written.size)
+    }
+
+    @Test
+    fun backgroundReadPermissionIsOptionalAndRequestedOnlyForEnabledPeriodicImport() = runTest {
+        val service = HealthConnectPressureService(context, prefs, client).apply {
+            openScaleDataService = provider
+            viewModel().setSelectedUserId(1)
+            viewModel().setSyncDirection(SyncDirection.IMPORT)
+        }
+        val read = HealthPermission.getReadPermission(BloodPressureRecord::class)
+        val background = HealthPermission.PERMISSION_READ_HEALTH_DATA_IN_BACKGROUND
+        client.backgroundAvailable = true
+        client.grantedPermissions = setOf(read)
+        service.init()
+        assertFalse(background in service.permissionsToRequest())
+
+        prefs.edit().putBoolean(PeriodicSyncWorker.PREF_KEY, true).commit()
+        service.init()
+        assertTrue(background in service.permissionsToRequest())
+        assertTrue(service.viewModel().allPermissionsGranted.value)
+
+        service.viewModel().setSyncDirection(SyncDirection.EXPORT)
+        service.init()
+        assertFalse(background in service.permissionsToRequest())
     }
 
     @Test

@@ -113,6 +113,13 @@
     <string name="clinical_glucose_export_only">Blood glucose is exported to Health Connect. Import is not supported.</string>
     <string name="clinical_glucose_disclosure">openScale sync writes your openScale blood glucose measurements and meal context to Health Connect so other health apps can use them.</string>
     <string name="clinical_glucose_rationale">If blood glucose sync is enabled, blood glucose measurements and their meal context are written to Health Connect.</string>
+    <string name="clinical_pressure_disclosure_write">openScale sync writes blood pressure measurements from openScale to Health Connect so other health apps can use them.</string>
+    <string name="clinical_pressure_disclosure_read">openScale sync reads blood pressure measurements that other apps have written to Health Connect and adds them to the selected openScale user.</string>
+    <string name="clinical_pressure_rationale_write">If blood pressure export is enabled, openScale blood pressure measurements are written to Health Connect.</string>
+    <string name="clinical_pressure_rationale_read">If blood pressure import is enabled, blood pressure measurements from other apps are added to the selected openScale user. Access to older history and background reads for periodic sync are optional.</string>
+    <string name="clinical_pressure_background_permission">To import blood pressure during periodic sync, allow background Health Connect access. Foreground sync works without it.</string>
+    <string name="clinical_pressure_history_permission">Allow access to older Health Connect history to import older blood pressure readings. Recent accessible data can sync without it.</string>
+    <string name="clinical_pressure_disclosure_background">If you also allow background access, periodic sync can read enabled Health Connect data, including blood pressure, while the app is not open.</string>
     <string name="clinical_users_unavailable">Unable to load openScale users. Check openScale access and reopen this screen.</string>
 
     <string name="mqtt_broker_successful_connected_text">Successfully connected to MQTT broker</string>

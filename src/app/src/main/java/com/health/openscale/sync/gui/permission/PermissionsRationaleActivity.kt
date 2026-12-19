@@ -106,7 +106,9 @@ class PermissionsRationaleActivity : AppCompatActivity() {
 
                             Section(R.string.rationale_write_title, R.string.rationale_write_text)
                             Text(stringResource(R.string.clinical_glucose_rationale))
+                            Text(stringResource(R.string.clinical_pressure_rationale_write))
                             Section(R.string.rationale_read_title, R.string.rationale_read_text)
+                            Text(stringResource(R.string.clinical_pressure_rationale_read))
                             Section(R.string.rationale_privacy_title, R.string.rationale_privacy_text)
 
                             Spacer(modifier = Modifier.height(16.dp))

@@ -25,6 +25,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.health.connect.client.HealthConnectClient
+import androidx.health.connect.client.HealthConnectFeatures
 import androidx.health.connect.client.PermissionController
 import androidx.health.connect.client.permission.HealthPermission
 import androidx.health.connect.client.records.BloodGlucoseRecord
@@ -34,8 +35,11 @@ import com.health.openscale.sync.R
 import com.health.openscale.sync.core.datatypes.OpenScaleMeasurement
 import com.health.openscale.sync.core.datatypes.OpenScaleUser
 import com.health.openscale.sync.core.model.ViewModelInterface
+import com.health.openscale.sync.core.model.SyncDirection
 import com.health.openscale.sync.core.sync.HealthConnectClinicalSync
+import com.health.openscale.sync.core.work.PeriodicSyncWorker
 import com.health.openscale.sync.gui.components.SyncConnectButton
+import com.health.openscale.sync.gui.components.SyncDirectionSelector
 import com.health.openscale.sync.gui.components.UserScopeSection
 import com.health.openscale.sync.gui.components.LocalSnackbar
 import kotlinx.coroutines.CancellationException
@@ -53,6 +57,7 @@ internal enum class ClinicalCategory {
 private class PressureViewModel(prefs: SharedPreferences) : ViewModelInterface(prefs) {
     override fun getName() = "Health Connect Blood Pressure"
     override fun getIcon() = R.drawable.ic_health_connect
+    override val defaultSyncDirection: SyncDirection get() = SyncDirection.IMPORT
 }
 
 private class GlucoseViewModel(prefs: SharedPreferences) : ViewModelInterface(prefs) {
@@ -62,10 +67,15 @@ private class GlucoseViewModel(prefs: SharedPreferences) : ViewModelInterface(pr
 
 internal abstract class HealthConnectClinicalService(
     private val context: Context,
-    prefs: SharedPreferences,
+    private val prefs: SharedPreferences,
     private var client: HealthConnectClient?,
     private val category: ClinicalCategory
 ) : ServiceInterface(context) {
+    private lateinit var permissionLauncher: ActivityResultLauncher<Set<String>>
+    private var historyReadAvailable by mutableStateOf(false)
+    private var historyReadGranted by mutableStateOf(false)
+    private var backgroundReadAvailable by mutableStateOf(false)
+    private var backgroundReadGranted by mutableStateOf(false)
     private val vm: ViewModelInterface = when (category) {
         ClinicalCategory.BLOOD_PRESSURE -> PressureViewModel(prefs)
         ClinicalCategory.BLOOD_GLUCOSE -> GlucoseViewModel(prefs)
@@ -110,14 +120,38 @@ internal abstract class HealthConnectClinicalService(
         if (importEnabled()) readPermission?.let { add(it) }
     }
 
+    private fun needsBackgroundPermission(): Boolean = importEnabled() && backgroundReadAvailable &&
+        prefs.getBoolean(PeriodicSyncWorker.PREF_KEY, false)
+
+    internal fun permissionsToRequest(): Set<String> = buildSet {
+        addAll(requiredPermissions())
+        if (importEnabled() && historyReadAvailable) add(HealthPermission.PERMISSION_READ_HEALTH_DATA_HISTORY)
+        if (needsBackgroundPermission()) add(HealthPermission.PERMISSION_READ_HEALTH_DATA_IN_BACKGROUND)
+    }
+
     override suspend fun connect() {
         if (client == null && HealthConnectClient.getSdkStatus(context) == HealthConnectClient.SDK_AVAILABLE) {
             client = HealthConnectClient.getOrCreate(context)
         }
         val current = client
         vm.setConnectAvailable(current != null)
-        vm.setAllPermissionsGranted(current != null &&
-            current.permissionController.getGrantedPermissions().containsAll(requiredPermissions()))
+        fun featureAvailable(feature: Int): Boolean = if (current != null && supportsInbound) {
+            try {
+                current.features.getFeatureStatus(feature) ==
+                    HealthConnectFeatures.FEATURE_STATUS_AVAILABLE
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Timber.w(e, "Health Connect feature query failed: %d", feature)
+                false
+            }
+        } else false
+        historyReadAvailable = featureAvailable(HealthConnectFeatures.FEATURE_READ_HEALTH_DATA_HISTORY)
+        backgroundReadAvailable = featureAvailable(HealthConnectFeatures.FEATURE_READ_HEALTH_DATA_IN_BACKGROUND)
+        val granted = current?.permissionController?.getGrantedPermissions().orEmpty()
+        historyReadGranted = HealthPermission.PERMISSION_READ_HEALTH_DATA_HISTORY in granted
+        backgroundReadGranted = HealthPermission.PERMISSION_READ_HEALTH_DATA_IN_BACKGROUND in granted
+        vm.setAllPermissionsGranted(current != null && granted.containsAll(requiredPermissions()))
     }
 
     private suspend fun permission(permission: String): SyncResult<Unit> = try {
@@ -186,15 +220,6 @@ internal abstract class HealthConnectClinicalService(
         }
         return clinicalSync(checkNotNull(client)).readBloodPressure(context.packageName, sinceMs)
     }
-}
-
-internal class HealthConnectGlucoseService(
-    private val context: Context,
-    prefs: SharedPreferences,
-    client: HealthConnectClient? = null
-) : HealthConnectClinicalService(context, prefs, client, ClinicalCategory.BLOOD_GLUCOSE) {
-    private lateinit var permissionLauncher: ActivityResultLauncher<Set<String>>
-
     override fun registerActivityResultLauncher(activity: ComponentActivity) {
         super.registerActivityResultLauncher(activity)
         permissionLauncher = activity.registerForActivityResult(
@@ -229,7 +254,7 @@ internal class HealthConnectGlucoseService(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    Timber.e(e, "Cannot load openScale users for blood glucose sync")
+                    Timber.e(e, "Cannot load openScale users for %s", vm.getName())
                     usersUnavailable = true
                 }
             }
@@ -241,11 +266,33 @@ internal class HealthConnectGlucoseService(
                 onUserSelected = { vm.setSelectedUserId(it.id) },
                 enabled = vm.syncEnabled.value
             )
-            Text(stringResource(R.string.clinical_glucose_export_only))
+            if (supportsInbound) {
+                SyncDirectionSelector(
+                    current = vm.syncDirection.value,
+                    onChange = {
+                        vm.setSyncDirection(it)
+                        activity.lifecycleScope.launch { init() }
+                    },
+                    enabled = vm.syncEnabled.value,
+                    serviceName = vm.getName()
+                )
+            } else {
+                Text(stringResource(R.string.clinical_glucose_export_only))
+            }
             if (!vm.connectAvailable.value) {
                 Text(stringResource(R.string.health_connect_not_available_text))
-            } else if (!vm.allPermissionsGranted.value) {
-                Text(stringResource(R.string.health_connect_permission_not_granted))
+            } else if (!vm.allPermissionsGranted.value ||
+                (importEnabled() && historyReadAvailable && !historyReadGranted) ||
+                (needsBackgroundPermission() && !backgroundReadGranted)) {
+                if (!vm.allPermissionsGranted.value) {
+                    Text(stringResource(R.string.health_connect_permission_not_granted))
+                }
+                if (importEnabled() && historyReadAvailable && !historyReadGranted) {
+                    Text(stringResource(R.string.clinical_pressure_history_permission))
+                }
+                if (needsBackgroundPermission() && !backgroundReadGranted) {
+                    Text(stringResource(R.string.clinical_pressure_background_permission))
+                }
                 SyncConnectButton(
                     text = stringResource(R.string.health_connect_request_permissions_button),
                     connectingText = stringResource(R.string.health_connect_request_permissions_button),
@@ -259,7 +306,16 @@ internal class HealthConnectGlucoseService(
                     onDismissRequest = { showDisclosure = false },
                     title = { Text(stringResource(R.string.disclosure_title)) },
                     text = {
-                        val disclosure = stringResource(R.string.clinical_glucose_disclosure)
+                        val disclosure = if (category == ClinicalCategory.BLOOD_GLUCOSE) {
+                            stringResource(R.string.clinical_glucose_disclosure)
+                        } else buildList {
+                            if (exportEnabled()) add(stringResource(R.string.clinical_pressure_disclosure_write))
+                            if (importEnabled()) {
+                                add(stringResource(R.string.clinical_pressure_disclosure_read))
+                                if (historyReadAvailable) add(stringResource(R.string.disclosure_read_history))
+                                if (needsBackgroundPermission()) add(stringResource(R.string.clinical_pressure_disclosure_background))
+                            }
+                        }.joinToString("\n\n")
                         val how = stringResource(R.string.disclosure_how)
                         val linkText = stringResource(R.string.rationale_privacy_link)
                         val url = stringResource(R.string.rationale_privacy_url)
@@ -276,7 +332,7 @@ internal class HealthConnectGlucoseService(
                     confirmButton = {
                         TextButton(onClick = {
                             showDisclosure = false
-                            if (::permissionLauncher.isInitialized) permissionLauncher.launch(requiredPermissions())
+                            if (::permissionLauncher.isInitialized) permissionLauncher.launch(permissionsToRequest())
                             else setErrorMessage(SyncResult.Failure(
                                 SyncResult.ErrorType.API_ERROR, "Permission launcher unavailable"))
                         }) { Text(stringResource(R.string.disclosure_accept)) }
@@ -291,3 +347,15 @@ internal class HealthConnectGlucoseService(
         }
     }
 }
+
+internal class HealthConnectGlucoseService(
+    context: Context,
+    prefs: SharedPreferences,
+    client: HealthConnectClient? = null
+) : HealthConnectClinicalService(context, prefs, client, ClinicalCategory.BLOOD_GLUCOSE)
+
+internal class HealthConnectPressureService(
+    context: Context,
+    prefs: SharedPreferences,
+    client: HealthConnectClient? = null
+) : HealthConnectClinicalService(context, prefs, client, ClinicalCategory.BLOOD_PRESSURE)
