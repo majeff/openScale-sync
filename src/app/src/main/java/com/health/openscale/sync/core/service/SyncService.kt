@@ -190,7 +190,10 @@ class SyncService : Service() {
                         if (syncService.shouldSync(userId)) {
                             val values = OpenScaleMeasurementValue.parseList(intent?.getStringExtra("values"))
                             launch {
-                                val m = OpenScaleMeasurement.fromValues(id, userId, date, userMap[userId] ?: "", values)
+                                val m = OpenScaleMeasurement.fromValues(
+                                    id, userId, date, userMap[userId] ?: "", values,
+                                    source = intent?.getStringExtra("source")
+                                )
                                 val t = System.nanoTime()
                                 val res = runCatching {
                                     syncService.submit(syncService.pendingOp(mode, m))

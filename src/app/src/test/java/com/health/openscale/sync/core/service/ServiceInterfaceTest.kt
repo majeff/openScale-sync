@@ -693,8 +693,18 @@ class ServiceInterfaceTest {
         ctx.getSharedPreferences("inbound_origin_Fake", Context.MODE_PRIVATE).edit().clear().commit()
 
         b.reconcile(openScale.measurements.values.toList(), force = true)
+        assertTrue(b.submit(b.pendingOp("insert", openScale.measurements.values.single())) is SyncResult.Success)
 
         assertEquals(emptyList<OpenScaleMeasurement>(), b.written)
+    }
+
+    @Test
+    fun realtimeOperationPreservesMeasurementSource() = runTest {
+        val reading = m(7, 1000).copy(source = "ble:test.scale")
+
+        assertTrue(backend.submit(backend.pendingOp("insert", reading)) is SyncResult.Success)
+
+        assertEquals("ble:test.scale", backend.written.single().source)
     }
 
     @Test

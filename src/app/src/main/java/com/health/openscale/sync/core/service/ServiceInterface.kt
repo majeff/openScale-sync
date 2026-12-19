@@ -173,9 +173,10 @@ data class PendingOp(
     val userId: Int = 0,
     val dateMs: Long = 0L,
     val username: String = "",
-    val values: List<OpenScaleMeasurementValue> = emptyList()
+    val values: List<OpenScaleMeasurementValue> = emptyList(),
+    val source: String? = null
 ) {
-    fun toMeasurement() = OpenScaleMeasurement.fromValues(id, userId, Date(dateMs), username, values)
+    fun toMeasurement() = OpenScaleMeasurement.fromValues(id, userId, Date(dateMs), username, values, source)
 }
 
 abstract class ServiceInterface (
@@ -1095,7 +1096,7 @@ abstract class ServiceInterface (
     private val legacyQueueType = object : TypeToken<List<PendingOp>>() {}.type
 
     fun pendingOp(type: String, m: OpenScaleMeasurement) =
-        PendingOp(type, m.id, m.userId, m.date.time, m.username, m.values)
+        PendingOp(type, m.id, m.userId, m.date.time, m.username, m.values, m.source)
 
     /**
      * The outstanding ids, upgrading a queue written by an older version on first read: its ops
