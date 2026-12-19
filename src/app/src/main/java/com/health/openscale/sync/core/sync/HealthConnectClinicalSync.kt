@@ -96,12 +96,41 @@ internal class HealthConnectClinicalSync(
             )
         }
 
+    suspend fun deleteBloodPressure(measurementId: Int): SyncResult<Unit> =
+        delete(BloodPressureRecord::class, measurementId, "blood_pressure")
+
+    suspend fun deleteBloodGlucose(measurementId: Int): SyncResult<Unit> =
+        delete(BloodGlucoseRecord::class, measurementId, "blood_glucose")
+
+    private suspend fun delete(
+        type: KClass<out Record>,
+        measurementId: Int,
+        suffix: String
+    ): SyncResult<Unit> {
+        if (measurementId <= 0) {
+            return SyncResult.Failure(SyncResult.ErrorType.INVALID_DATA, "Invalid measurement ID")
+        }
+        return try {
+            client.deleteRecords(type, emptyList(), listOf(clientRecordId(measurementId, suffix)))
+            SyncResult.Success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            SyncResult.Failure(SyncResult.ErrorType.API_ERROR, "Health Connect delete failed", e)
+        }
+    }
+
     private suspend fun write(measurement: OpenScaleMeasurement, build: () -> Record): SyncResult<Unit> {
         val record = try {
+            require(measurement.id > 0) { "Invalid measurement ID" }
             require(!measurement.date.toInstant().isAfter(Instant.now())) { "Measurement time is in the future" }
             build()
         } catch (e: IllegalArgumentException) {
             return SyncResult.Failure(SyncResult.ErrorType.INVALID_DATA, e.message, e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return SyncResult.Failure(SyncResult.ErrorType.API_ERROR, "Cannot prepare Health Connect record", e)
         }
         return try {
             client.insertRecords(listOf(record))
@@ -123,11 +152,17 @@ internal class HealthConnectClinicalSync(
         return number.toDouble()
     }
 
-    private fun metadata(measurement: OpenScaleMeasurement, type: String): Metadata =
-        Metadata.manualEntry(
-            clientRecordId = "${measurement.id}_$type",
-            clientRecordVersion = nextClientRecordVersion()
-        )
+    private fun metadata(measurement: OpenScaleMeasurement, type: String): Metadata {
+        val id = clientRecordId(measurement.id, type)
+        val version = nextClientRecordVersion()
+        return if (measurement.source == "manual") {
+            Metadata.manualEntry(clientRecordId = id, clientRecordVersion = version)
+        } else {
+            Metadata.unknownRecordingMethod(clientRecordId = id, clientRecordVersion = version)
+        }
+    }
+
+    private fun clientRecordId(measurementId: Int, type: String) = "${measurementId}_$type"
 
     private fun nextClientRecordVersion(): Long = synchronized(versionLock) {
         val previous = versionPreferences.getLong(VERSION_KEY, 0)

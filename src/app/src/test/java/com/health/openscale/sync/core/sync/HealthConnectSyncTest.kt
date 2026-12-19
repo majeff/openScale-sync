@@ -78,6 +78,8 @@ class HealthConnectSyncTest {
         val written = mutableListOf<List<Record>>()
         /** Every (recordType, timeRangeFilter) a delete was issued for. */
         val deleted = mutableListOf<Pair<KClass<out Record>, TimeRangeFilter>>()
+        val deletedClientIds = mutableListOf<Pair<KClass<out Record>, List<String>>>()
+        var clientIdDeleteFailure: Exception? = null
         var deleteOwnedPackage: String? = null
 
         /** What a read returns, per record type. Only the inbound tests fill this. */
@@ -91,7 +93,8 @@ class HealthConnectSyncTest {
         var grantedPermissions = emptySet<String>()
 
         // The platform populates dataOrigin on reads; public Metadata factories cannot set it.
-        fun metadataFrom(pkg: String): Metadata = Metadata.manualEntry().also {
+        fun metadataFrom(pkg: String, clientId: String? = null): Metadata =
+            (if (clientId == null) Metadata.manualEntry() else Metadata.manualEntry(clientRecordId = clientId)).also {
             Metadata::class.java.getDeclaredField("dataOrigin").apply { isAccessible = true }
                 .set(it, DataOrigin(pkg))
         }
@@ -173,7 +176,18 @@ class HealthConnectSyncTest {
         override suspend fun updateRecords(records: List<Record>) = error("not used by these tests")
         override suspend fun deleteRecords(
             recordType: KClass<out Record>, recordIdsList: List<String>, clientRecordIdsList: List<String>
-        ) = error("not used by these tests")
+        ) {
+            clientIdDeleteFailure?.let { throw it }
+            require(recordIdsList.isEmpty())
+            deletedClientIds += recordType to clientRecordIdsList
+            deleteOwnedPackage?.let { ownPackage ->
+                stored.removeAll { record ->
+                    recordType.isInstance(record) &&
+                        record.metadata.dataOrigin.packageName == ownPackage &&
+                        record.metadata.clientRecordId in clientRecordIdsList
+                }
+            }
+        }
         override suspend fun <T : Record> readRecord(recordType: KClass<T>, recordId: String): ReadRecordResponse<T> =
             error("not used by these tests")
         override suspend fun aggregate(request: AggregateRequest): AggregationResult = error("not used by these tests")

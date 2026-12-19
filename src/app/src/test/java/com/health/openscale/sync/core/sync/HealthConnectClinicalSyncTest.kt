@@ -4,12 +4,15 @@ import android.app.Application
 import android.content.Context
 import androidx.health.connect.client.records.BloodGlucoseRecord
 import androidx.health.connect.client.records.BloodPressureRecord
+import androidx.health.connect.client.records.Record
+import androidx.health.connect.client.records.metadata.Metadata
 import androidx.health.connect.client.units.BloodGlucose
 import androidx.health.connect.client.units.Pressure
 import com.health.openscale.sync.core.datatypes.OpenScaleMeasurement
 import com.health.openscale.sync.core.datatypes.OpenScaleMeasurementValue
 import com.health.openscale.sync.core.service.SyncResult
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.CancellationException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -77,6 +80,80 @@ class HealthConnectClinicalSyncTest {
         val second = client.written[1].single().metadata
         assertEquals(first.clientRecordId, second.clientRecordId)
         assertTrue(second.clientRecordVersion > first.clientRecordVersion)
+    }
+
+    @Test
+    fun recordsManualEntryOnlyWhenSourceIsKnownToBeManual() = runTest {
+        val sources = listOf("manual", "ble:example.device", "csv", "provider:other.app", null)
+        for (source in sources) {
+            assertTrue(sync.writeBloodPressure(pressure().copy(source = source)) is SyncResult.Success)
+        }
+
+        assertEquals(
+            listOf(
+                Metadata.RECORDING_METHOD_MANUAL_ENTRY,
+                Metadata.RECORDING_METHOD_UNKNOWN,
+                Metadata.RECORDING_METHOD_UNKNOWN,
+                Metadata.RECORDING_METHOD_UNKNOWN,
+                Metadata.RECORDING_METHOD_UNKNOWN,
+            ),
+            client.written.map { it.single().metadata.recordingMethod }
+        )
+    }
+
+    @Test
+    fun deletingPressureOnlyRemovesOwnMatchingRecordWithoutReading() = runTest {
+        client.deleteOwnedPackage = "own.app"
+        fun record(pkg: String, id: String) = BloodPressureRecord(
+            time, null, client.metadataFrom(pkg, id),
+            Pressure.millimetersOfMercury(120.0), Pressure.millimetersOfMercury(80.0)
+        )
+        val own = record("own.app", "42_blood_pressure")
+        val otherId = record("own.app", "43_blood_pressure")
+        val foreign = record("other.app", "42_blood_pressure")
+        val glucose = BloodGlucoseRecord(
+            time, null, client.metadataFrom("own.app", "42_blood_glucose"),
+            BloodGlucose.milligramsPerDeciliter(100.0)
+        )
+        client.stored += listOf<Record>(own, otherId, foreign, glucose)
+
+        assertTrue(sync.deleteBloodPressure(42) is SyncResult.Success)
+
+        assertEquals(listOf(BloodPressureRecord::class to listOf("42_blood_pressure")), client.deletedClientIds)
+        assertEquals(listOf<Record>(otherId, foreign, glucose), client.stored)
+        assertTrue(client.reads.isEmpty())
+        assertTrue(client.deleted.isEmpty())
+    }
+
+    @Test
+    fun deletingGlucoseUsesItsOwnRecordIdAndReportsFailures() = runTest {
+        assertTrue(sync.deleteBloodGlucose(42) is SyncResult.Success)
+        assertEquals(listOf(BloodGlucoseRecord::class to listOf("42_blood_glucose")), client.deletedClientIds)
+        assertTrue(sync.deleteBloodGlucose(0) is SyncResult.Failure)
+        assertEquals(1, client.deletedClientIds.size)
+
+        client.clientIdDeleteFailure = SecurityException("permission denied")
+        val failure = sync.deleteBloodGlucose(42) as SyncResult.Failure
+        assertEquals(SyncResult.ErrorType.API_ERROR, failure.errorType)
+        assertTrue(failure.cause is SecurityException)
+
+        client.clientIdDeleteFailure = CancellationException("cancelled")
+        try {
+            sync.deleteBloodGlucose(42)
+            org.junit.Assert.fail("Expected cancellation")
+        } catch (_: CancellationException) {}
+    }
+
+    @Test
+    fun writeReportsInvalidIdsAndVersionPersistenceFailures() = runTest {
+        val invalidId = pressure().copy(id = 0)
+        assertEquals(SyncResult.ErrorType.INVALID_DATA, (sync.writeBloodPressure(invalidId) as SyncResult.Failure).errorType)
+
+        versionPreferences.edit().putLong("clinical_record_version", Long.MAX_VALUE).commit()
+        val failure = sync.writeBloodPressure(pressure()) as SyncResult.Failure
+        assertEquals(SyncResult.ErrorType.API_ERROR, failure.errorType)
+        assertTrue(failure.cause is IllegalStateException)
+        assertTrue(client.written.isEmpty())
     }
 
     @Test
