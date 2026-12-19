@@ -26,6 +26,8 @@ import androidx.core.content.ContextCompat
 import com.health.openscale.sync.core.model.OpenScaleViewModel
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.net.InetAddress
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -74,6 +76,9 @@ import kotlin.math.abs
 // (SyncService real-time, PeriodicSyncWorker, MainActivity manual sync) so every export-ledger
 // read-modify-write is atomic regardless of which component performs it.
 private val ledgerLocks = ConcurrentHashMap<String, Any>()
+// 同一後端跨實例串行寫入，重試佇列另以實際儲存鍵共用鎖。
+private val exportLocks = ConcurrentHashMap<String, Mutex>()
+private val retryLocks = ConcurrentHashMap<String, Any>()
 
 sealed class SyncResult<out T> {
     data class Success<T>(val data: T) : SyncResult<T>()
@@ -362,6 +367,7 @@ abstract class ServiceInterface (
     }
     private val ledgerMapType = object : TypeToken<MutableMap<Int, LedgerEntry>>() {}.type
     private val ledgerLock: Any get() = ledgerLocks.getOrPut(viewModel().getName()) { Any() }
+    private val exportLock: Mutex get() = exportLocks.getOrPut(viewModel().getName()) { Mutex() }
 
     // The parsed ledger, reused for as long as the stored JSON is the very string it came from.
     // SharedPreferences hands back the instance it holds, so an unchanged ledger is recognised in
@@ -455,6 +461,17 @@ abstract class ServiceInterface (
      * queue entry, and not a failure for the run as a whole.
      */
     suspend fun reconcile(current: List<OpenScaleMeasurement>, force: Boolean = false): SyncResult<ReconcileStats> {
+        val observedLedger = ledgerSnapshot()
+        return exportLock.withLock {
+            if (ledgerSnapshot() != observedLedger) {
+                SyncResult.Failure(SyncResult.ErrorType.API_ERROR, "Export state changed; a fresh snapshot is required")
+            } else {
+                reconcileLocked(current, force)
+            }
+        }
+    }
+
+    private suspend fun reconcileLocked(current: List<OpenScaleMeasurement>, force: Boolean): SyncResult<ReconcileStats> {
         val ledger = ledgerSnapshot()                       // read-only classification base
         val currentIds = current.mapTo(HashSet()) { it.id }
         val changedUsers = HashSet<Int>()                   // userIds with an applied insert/update/move/delete
@@ -512,7 +529,7 @@ abstract class ServiceInterface (
 
         for (m in absentCategories) {
             val before = ledgerEntry(m.id)
-            when (val r = submit(pendingOp("update", m))) {
+            when (val r = submitLocked(pendingOp("update", m))) {
                 is SyncResult.Success -> {
                     val after = ledgerEntry(m.id)
                     when {
@@ -543,7 +560,7 @@ abstract class ServiceInterface (
 
         // 舊紀錄確認刪除後才寫入新時間，失敗時保留狀態供重試。
         for ((m, _) in moves) {
-            when (val r = submit(pendingOp("update", m))) {
+            when (val r = submitLocked(pendingOp("update", m))) {
                 is SyncResult.Success -> movedOk++
                 is SyncResult.Failure ->
                     if (r.errorType == SyncResult.ErrorType.INVALID_DATA) skipped++ else failure = r
@@ -583,7 +600,7 @@ abstract class ServiceInterface (
         for ((id, e) in ledger) {
             if (id !in currentIds) {
                 changedUsers += e.userId
-                when (val r = submit(PendingOp("delete", id = id, userId = e.userId, dateMs = e.dateMs))) {
+                when (val r = submitLocked(PendingOp("delete", id = id, userId = e.userId, dateMs = e.dateMs))) {
                     is SyncResult.Success -> deletedOk++
                     is SyncResult.Failure ->
                         if (r.errorType == SyncResult.ErrorType.INVALID_DATA) skipped++ else failure = r
@@ -970,7 +987,9 @@ abstract class ServiceInterface (
      * remember the measurement as outstanding so the next init() re-derives and replays it.
      * reconcile() routes its deletes through here too.
      */
-    suspend fun submit(op: PendingOp): SyncResult<Unit> {
+    suspend fun submit(op: PendingOp): SyncResult<Unit> = exportLock.withLock { submitLocked(op) }
+
+    private suspend fun submitLocked(op: PendingOp): SyncResult<Unit> {
         // reconcile()'s gate, for the real-time path. INVALID_DATA keeps it out of the ledger and
         // the queue, so correcting the measurement in openScale is enough to get it synced.
         if (op.type == "insert" || op.type == "update") {
@@ -1099,7 +1118,9 @@ abstract class ServiceInterface (
      * means the backend is down, not that these measurements are bad, and hammering it costs battery
      * for nothing. Whatever was not processed simply stays outstanding.
      */
-    private suspend fun drainQueue() {
+    private suspend fun drainQueue() = exportLock.withLock { drainQueueLocked() }
+
+    private suspend fun drainQueueLocked() {
         val dirty = dirtyLoad()
         if (dirty.isEmpty()) return
 
@@ -1179,6 +1200,7 @@ abstract class ServiceInterface (
     private val retryPrefs by lazy {
         context.getSharedPreferences("retry_queue_$retryQueueKey", Context.MODE_PRIVATE)
     }
+    private val retryLock: Any get() = retryLocks.getOrPut(retryQueueKey) { Any() }
     private val retryGson = Gson()
     private val dirtyMapType = object : TypeToken<MutableMap<Int, Int>>() {}.type
     private val legacyQueueType = object : TypeToken<List<PendingOp>>() {}.type
@@ -1191,8 +1213,7 @@ abstract class ServiceInterface (
      * collapse to the ids they mentioned, which is all the new drain needs (and it heals a backlog
      * that the old head-of-line-blocking drain could never work off).
      */
-    @Synchronized
-    private fun dirtyLoad(): MutableMap<Int, Int> {
+    private fun dirtyLoad(): MutableMap<Int, Int> = synchronized(retryLock) {
         val json = retryPrefs.getString(DIRTY_KEY, null)
         val map: MutableMap<Int, Int> = if (json == null) LinkedHashMap() else
             runCatching { retryGson.fromJson<MutableMap<Int, Int>>(json, dirtyMapType) ?: LinkedHashMap() }
@@ -1208,15 +1229,13 @@ abstract class ServiceInterface (
                 putString(DIRTY_KEY, retryGson.toJson(map))
             }
         }
-        return map
+        map
     }
 
-    @Synchronized
     private fun dirtyStore(map: Map<Int, Int>) =
-        retryPrefs.edit { putString(DIRTY_KEY, retryGson.toJson(map)) }
+        synchronized(retryLock) { retryPrefs.edit { putString(DIRTY_KEY, retryGson.toJson(map)) } }
 
     /** Remember [op]'s measurement as outstanding. */
-    @Synchronized
     private fun dirtyMark(op: PendingOp) {
         // A failed clear leaves every measurement we ever exported for that user outstanding; the
         // ledger knows which those are, and they re-derive as deletes on the next drain.
@@ -1227,8 +1246,7 @@ abstract class ServiceInterface (
         if (ids.isNotEmpty()) dirtyMark(ids, op.userId)
     }
 
-    @Synchronized
-    private fun dirtyMark(ids: Set<Int>, userId: Int) {
+    private fun dirtyMark(ids: Set<Int>, userId: Int) = synchronized(retryLock) {
         val map = dirtyLoad()
         ids.forEach { map[it] = userId }
         // Past the cap the export ledger takes over: reconcile() re-derives anything dropped here
@@ -1237,8 +1255,7 @@ abstract class ServiceInterface (
         dirtyStore(map)
     }
 
-    @Synchronized
-    private fun dirtyForget(id: Int) {
+    private fun dirtyForget(id: Int) = synchronized(retryLock) {
         val map = dirtyLoad()
         if (map.remove(id) != null) dirtyStore(map)
     }

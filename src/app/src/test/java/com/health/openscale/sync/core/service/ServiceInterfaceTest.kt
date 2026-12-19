@@ -27,6 +27,9 @@ import com.health.openscale.sync.core.model.SyncDirection
 import com.health.openscale.sync.core.provider.CapturingMeasurementProvider
 import com.health.openscale.sync.core.provider.OpenScaleDataProvider
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -216,6 +219,109 @@ class ServiceInterfaceTest {
         assertTrue(backend.wire.isEmpty())
         assertEquals(0, result.data.deleted)
         assertEquals(1, result.data.unchanged)
+    }
+
+    @Test
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    fun categoryDeleteAndUpdateAreSerializedAcrossBackendInstances() = runTest {
+        backend.useGlucoseCategory()
+        openScale.providerApiVersion = 6
+        backend.submit(backend.pendingOp("insert", mGlucose(7, 1000)))
+        openScale.put(m(7, 1000))
+        val deleteEntered = CompletableDeferred<Unit>()
+        val finishDelete = CompletableDeferred<Unit>()
+        backend.beforeDelete = { deleteEntered.complete(Unit); finishDelete.await() }
+        val other = FakeBackend(ctx, prefs).apply {
+            useGlucoseCategory()
+            openScaleDataService = openScale
+        }
+
+        val deletion = async { backend.submit(backend.pendingOp("update", m(7, 1000))) }
+        deleteEntered.await()
+        openScale.put(mGlucose(7, 1000, 110f))
+        val update = async { other.submit(other.pendingOp("update", mGlucose(7, 1000, 110f))) }
+        runCurrent()
+        assertTrue(other.wire.isEmpty())
+        finishDelete.complete(Unit)
+        assertTrue(deletion.await() is SyncResult.Success)
+        assertTrue(update.await() is SyncResult.Success)
+        assertEquals(listOf("update#7@1000"), other.wire)
+        assertEquals(1, (other.reconcile(listOf(mGlucose(7, 1000, 110f))) as SyncResult.Success).data.unchanged)
+    }
+
+    @Test
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    fun failedConcurrentSubmissionsKeepBothRetryEntries() = runTest {
+        val other = FakeBackend(ctx, prefs)
+        val writeEntered = CompletableDeferred<Unit>()
+        val finishWrite = CompletableDeferred<Unit>()
+        backend.beforeWrite = { writeEntered.complete(Unit); finishWrite.await() }
+        backend.failAll = true
+        other.failAll = true
+        val first = async { backend.submit(backend.pendingOp("insert", m(7, 1000))) }
+        writeEntered.await()
+        val second = async { other.submit(other.pendingOp("insert", m(8, 2000))) }
+        runCurrent()
+        assertTrue(other.wire.isEmpty())
+        finishWrite.complete(Unit)
+        assertTrue(first.await() is SyncResult.Failure)
+        assertTrue(second.await() is SyncResult.Failure)
+        assertEquals(2, backend.pendingRetryCount())
+    }
+
+    @Test
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    fun retryCompletionDoesNotForgetANewerFailedUpdate() = runTest {
+        openScale.put(m(7, 1000))
+        backend.failAll = true
+        backend.submit(backend.pendingOp("insert", m(7, 1000)))
+        backend.failAll = false
+        val retryEntered = CompletableDeferred<Unit>()
+        val finishRetry = CompletableDeferred<Unit>()
+        backend.beforeWrite = { retryEntered.complete(Unit); finishRetry.await() }
+        val other = FakeBackend(ctx, prefs).apply { failAll = true }
+
+        val retry = async { backend.retryPending() }
+        retryEntered.await()
+        val update = async { other.submit(other.pendingOp("update", m(7, 1000, 81f))) }
+        runCurrent()
+        assertTrue(other.wire.isEmpty())
+        finishRetry.complete(Unit)
+        retry.await()
+        assertTrue(update.await() is SyncResult.Failure)
+        assertEquals(1, other.pendingRetryCount())
+    }
+
+    @Test
+    fun differentBackendsCanStillSyncIndependently() = runTest {
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        backend.beforeWrite = { entered.complete(Unit); release.await() }
+        val other = FakeBackend(ctx, prefs, name = "Independent")
+        val first = async { backend.submit(backend.pendingOp("insert", m(7, 1000))) }
+        entered.await()
+        val second = async { other.submit(other.pendingOp("insert", m(8, 2000))) }
+        assertTrue(second.await() is SyncResult.Success)
+        release.complete(Unit)
+        assertTrue(first.await() is SyncResult.Success)
+    }
+
+    @Test
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    fun reconcileRejectsSnapshotWhenConcurrentExportChangesLedger() = runTest {
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        backend.beforeWrite = { entered.complete(Unit); release.await() }
+        val other = FakeBackend(ctx, prefs)
+        val insert = async { backend.submit(backend.pendingOp("insert", m(7, 1000))) }
+        entered.await()
+        val reconcile = async { other.reconcile(emptyList()) }
+        runCurrent()
+        release.complete(Unit)
+        assertTrue(insert.await() is SyncResult.Success)
+        assertTrue(reconcile.await() is SyncResult.Failure)
+        assertTrue(other.wire.isEmpty())
+        assertEquals(1, (other.reconcile(listOf(m(7, 1000))) as SyncResult.Success).data.unchanged)
     }
 
     @Test

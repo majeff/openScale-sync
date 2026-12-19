@@ -187,6 +187,8 @@ class FakeBackend(
 
     /** When true, the write ops throw instead of returning — the crash path of issues #34/#35. */
     var throwsOnWrite = false
+    var beforeWrite: suspend (OpenScaleMeasurement) -> Unit = {}
+    var beforeDelete: suspend () -> Unit = {}
 
     /** When true, insertAll/updateAll become one batch call instead of the default per-item loop. */
     var batch = false
@@ -227,7 +229,8 @@ class FakeBackend(
     /** The measurements the single-item writes received, in order — to check WHAT went out. */
     val written = mutableListOf<OpenScaleMeasurement>()
 
-    private fun write(measurement: OpenScaleMeasurement): SyncResult<Unit> {
+    private suspend fun write(measurement: OpenScaleMeasurement): SyncResult<Unit> {
+        beforeWrite(measurement)
         written += measurement
         return when {
             throwsOnWrite -> throw IllegalArgumentException("percentage must not be more than 100.0%")
@@ -238,6 +241,7 @@ class FakeBackend(
     }
 
     override suspend fun delete(userId: Int, date: Date): SyncResult<Unit> {
+        beforeDelete()
         wire += "delete@${date.time}/u$userId"; return next()
     }
 
