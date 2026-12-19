@@ -80,6 +80,10 @@
     <string name="health_connect_request_permissions_button">要求 Health Connect 權限</string>
     <string name="health_connect_permission_not_granted">尚未授予 Health Connect 權限</string>
     <string name="health_connect_connected_text">Health Connect 連線成功</string>
+    <string name="clinical_glucose_export_only">血糖資料會匯出至 Health Connect，目前不支援匯入。</string>
+    <string name="clinical_glucose_disclosure">openScale sync 會將 openScale 的血糖量測及餐別寫入 Health Connect，供其他健康應用程式使用。</string>
+    <string name="clinical_glucose_rationale">若啟用血糖同步，血糖量測及餐別會寫入 Health Connect。</string>
+    <string name="clinical_users_unavailable">無法載入 openScale 使用者。請確認 openScale 存取權限後重新開啟此畫面。</string>
     <string name="mqtt_broker_successful_connected_text">MQTT 代理伺服器連線成功</string>
     <string name="mqtt_server_name_title">伺服器名稱</string>
     <string name="mqtt_server_name_hint">例如 broker.example.com</string>

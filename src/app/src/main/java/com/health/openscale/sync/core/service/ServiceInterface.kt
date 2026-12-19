@@ -210,10 +210,12 @@ abstract class ServiceInterface (
     // 僅分類服務可覆寫；部分欄位無效不等同於整個分類不存在。
     protected open fun isCategoryAbsent(measurement: OpenScaleMeasurement): Boolean = false
 
-    private fun canExportMeasurement(measurement: OpenScaleMeasurement): Boolean =
+    protected open fun canExportMeasurement(measurement: OpenScaleMeasurement): Boolean =
         measurement.hasValidWeight() ||
             (measurement.weight == 0f && measurement.values.none { it.isBuiltin("WEIGHT") } &&
                 supportsWeightlessMeasurement(measurement))
+
+    protected open val skipUnchangedUpdates: Boolean get() = false
 
     /**
      * Whether a measurement imported from this backend goes back to it unchanged. True wherever that
@@ -773,6 +775,8 @@ abstract class ServiceInterface (
             ) else result
         } catch (e: CancellationException) {
             throw e
+        } catch (e: SecurityException) {
+            SyncResult.Failure(SyncResult.ErrorType.PERMISSION_DENIED, e.message, e)
         } catch (e: Exception) {
             SyncResult.Failure(SyncResult.ErrorType.UNKNOWN_ERROR, null, e)
         }
@@ -907,6 +911,17 @@ abstract class ServiceInterface (
     protected open suspend fun deleteMeasurement(measurementId: Int, userId: Int, date: Date): SyncResult<Unit> =
         delete(userId, date)
     protected abstract suspend fun clear(userId: Int) : SyncResult<Unit>
+
+    protected suspend fun clearExportedUser(userId: Int): SyncResult<Unit> {
+        for ((id, entry) in ledgerSnapshot().filterValues { it.userId == userId }) {
+            if (!entry.oldRecordDeleted) {
+                val result = deleteMeasurement(id, userId, Date(entry.dateMs))
+                if (result is SyncResult.Failure) return result
+            }
+            ledgerForget(id)
+        }
+        return SyncResult.Success(Unit)
+    }
 
     // Bulk apply for mass sync (reconcile / initial export). The DEFAULT just loops the single-item
     // op and reports per-item success — so a backend that implements only the single primitives gets
@@ -1108,6 +1123,8 @@ abstract class ServiceInterface (
                 }
             } else if (prev?.oldRecordDeleted == true) {
                 insert(m).also { if (it is SyncResult.Success) ledgerRecord(op.id, m) }
+            } else if (skipUnchangedUpdates && prev != null && prev.userId == m.userId && prev.hash == contentHash(m)) {
+                SyncResult.Success(Unit)
             } else {
                 update(m).also { if (it is SyncResult.Success) ledgerRecord(op.id, m) }
             }

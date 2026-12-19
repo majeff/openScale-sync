@@ -105,6 +105,7 @@ class PermissionsRationaleActivity : AppCompatActivity() {
                             )
 
                             Section(R.string.rationale_write_title, R.string.rationale_write_text)
+                            Text(stringResource(R.string.clinical_glucose_rationale))
                             Section(R.string.rationale_read_title, R.string.rationale_read_text)
                             Section(R.string.rationale_privacy_title, R.string.rationale_privacy_text)
 

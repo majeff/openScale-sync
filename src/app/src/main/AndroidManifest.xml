@@ -20,6 +20,8 @@
         tools:ignore="HealthConnectPolicy" />
     <uses-permission android:name="android.permission.health.WRITE_WEIGHT"
         tools:ignore="HealthConnectPolicy" />
+    <uses-permission android:name="android.permission.health.WRITE_BLOOD_GLUCOSE"
+        tools:ignore="HealthConnectPolicy" />
     <uses-permission android:name="android.permission.health.WRITE_BASAL_METABOLIC_RATE"
         tools:ignore="HealthConnectPolicy" />
     <uses-permission android:name="android.permission.health.WRITE_LEAN_BODY_MASS"

@@ -13,6 +13,7 @@ import android.content.SharedPreferences
 object BackendRegistry {
     fun create(context: Context, prefs: SharedPreferences): List<ServiceInterface> = listOf(
         HealthConnectService(context, prefs),
+        HealthConnectGlucoseService(context, prefs),
         MQTTService(context, prefs),
         WgerService(context, prefs),
         EndurainService(context, prefs),
