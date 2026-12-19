@@ -53,6 +53,7 @@ class GoogleDriveService(
 
     override val isMultiUser: Boolean get() = true
     override val supportsInbound: Boolean get() = true
+    override val reconcileAllSnapshotUsers: Boolean get() = true
     override val retryQueueKey: String get() = "google-drive"
     override fun viewModel(): ViewModelInterface = viewModel
 

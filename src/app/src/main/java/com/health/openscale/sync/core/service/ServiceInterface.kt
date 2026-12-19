@@ -628,7 +628,7 @@ abstract class ServiceInterface (
         // Post-reconcile snapshot hook (push backends refresh a retained per-user history). A forced
         // (manual) run refreshes every present user; otherwise only users that actually changed —
         // so the periodic worker doesn't rewrite unchanged snapshots every run. Best-effort.
-        val snapshotUsers = if (force) current.mapTo(HashSet()) { it.userId } else changedUsers
+        val snapshotUsers = if (force || reconcileAllSnapshotUsers) current.mapTo(HashSet()) { it.userId } else changedUsers
         if (snapshotUsers.isNotEmpty()) {
             val postResult = try {
                 onReconciled(current.filter { !isCategoryAbsent(it) && canExportMeasurement(it) && !isImported(it) }, snapshotUsers)
@@ -654,6 +654,8 @@ abstract class ServiceInterface (
      * changed (or all present users when forced). Push backends override this to (re)publish a
      * retained full-history snapshot per user. Best-effort: a thrown error is logged, not propagated.
      */
+    protected open val reconcileAllSnapshotUsers: Boolean get() = false
+
     protected open suspend fun onReconciled(
         current: List<OpenScaleMeasurement>,
         changedUserIds: Set<Int>

@@ -219,6 +219,9 @@ class FakeBackend(
     val reconciledCalls = mutableListOf<Pair<Set<Int>, List<Int>>>()
     /** When true, onReconciled throws — to assert a hook failure doesn't break reconcile. */
     var failOnReconciled = false
+    var alwaysReconcileSnapshots = false
+
+    override val reconcileAllSnapshotUsers: Boolean get() = alwaysReconcileSnapshots
 
     override suspend fun onReconciled(
         current: List<OpenScaleMeasurement>,
