@@ -50,12 +50,23 @@ class DriveSync(
         result
     }
 
-    suspend fun reconcile(archives: List<DriveArchive.Encoded>): ReconcileResult = withContext(Dispatchers.IO) {
+    suspend fun reconcile(
+        archives: List<DriveArchive.Encoded>,
+        removeMissingForUsers: Set<Int> = emptySet()
+    ): ReconcileResult = withContext(Dispatchers.IO) {
+        val current = archives.associateBy { it.fileName }
         val remote = listArchives().associateBy { it.name }
+        val tombstones = remote.values.mapNotNull { file ->
+            val match = FILE_NAME.find(file.name) ?: return@mapNotNull null
+            val userId = match.groupValues[1].toInt()
+            if (userId !in removeMissingForUsers || file.name in current) return@mapNotNull null
+            val key = DriveArchive.Key(userId, match.groupValues[2], match.groupValues[3].toInt())
+            DriveArchive.encode(key, emptyList())
+        }
         var created = 0
         var updated = 0
         var unchanged = 0
-        archives.forEach { archive ->
+        (archives + tombstones).forEach { archive ->
             val existing = remote[archive.fileName]
             when {
                 existing == null -> {
@@ -138,5 +149,6 @@ class DriveSync(
 
     private companion object {
         val JSON_MEDIA_TYPE = "application/json; charset=UTF-8".toMediaType()
+        val FILE_NAME = Regex("openscale-u(\\d+)-(.+)-(\\d{4})\\.json\\.gz")
     }
 }

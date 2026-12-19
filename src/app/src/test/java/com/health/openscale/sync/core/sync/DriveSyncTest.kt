@@ -52,6 +52,20 @@ class DriveSyncTest {
         assertEquals("appDataFolder", requests[0].url.queryParameter("spaces"))
     }
 
+    @Test
+    fun reconcile_replacesMissingUserPartitionWithEmptyArchive() = runTest {
+        val requests = mutableListOf<Request>()
+        val sync = DriveSync(recordingClient(requests) { request ->
+            if (request.method == "GET") """{"files":[{"id":"old","name":"openscale-u2-builtin.body-2024.json.gz","appProperties":{"contentHash":"old"}}]}"""
+            else "{}"
+        }, { "token" }, "https://drive.example")
+
+        val result = sync.reconcile(emptyList(), setOf(2))
+
+        assertEquals(DriveSync.ReconcileResult(0, 1, 0), result)
+        assertEquals(listOf("GET", "PATCH"), requests.map { it.method })
+    }
+
     private fun recordingClient(
         requests: MutableList<Request>,
         response: (Request) -> String

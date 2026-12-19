@@ -163,6 +163,11 @@
     <string name="webhook_auth_header_title">授權標頭（選填）</string>
     <string name="webhook_connected_text">Webhook 連線成功</string>
     <string name="webhook_url_empty_error">Webhook 網址不可為空</string>
+    <string name="drive_authorize">授權 Google Drive</string>
+    <string name="drive_reauthorize">重新連線 Google Drive</string>
+    <string name="drive_not_authorized">需要 Google Drive 授權</string>
+    <string name="drive_open_settings_to_authorize">請開啟 Google Drive 設定完成授權</string>
+    <string name="drive_appdata_scope_disclosure">僅能存取 Google Drive 隱藏的應用程式資料夾。openScale sync 不能瀏覽、讀取、變更、分享或刪除您的其他雲端硬碟檔案。備份會以 gzip 壓縮，並依使用者、類別及年份分開。</string>
     <string name="rationale_title">openScale sync 如何使用您的 Health Connect 資料</string>
     <string name="rationale_intro">openScale sync 連接記錄身體量測的 openScale 與 Health Connect，本身不儲存量測資料。</string>
     <string name="rationale_write_title">寫入 Health Connect 的資料</string>
