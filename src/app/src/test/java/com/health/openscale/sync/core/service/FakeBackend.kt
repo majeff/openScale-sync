@@ -71,6 +71,8 @@ class FakeDataProvider(
 
     /** Timestamps openScale refuses to insert, to prove they are not counted as imported. */
     val insertRejects = mutableSetOf<Long>()
+    val dropGenericValues = mutableSetOf<Long>()
+    val insertRaces = mutableMapOf<Long, OpenScaleMeasurement>()
     var insertThrows = false
     var updateThrows = false
 
@@ -96,9 +98,13 @@ class FakeDataProvider(
         inboundWrites += "insert@$dateMs/u$userId"
         insertSources += source
         if (dateMs in insertRejects) return true
+        insertRaces[dateMs]?.let {
+            measurements[it.id] = it
+            return true
+        }
         val id = (measurements.keys.maxOrNull() ?: 0) + 1
         measurements[id] = OpenScaleMeasurement.fromValues(
-            id, userId, Date(dateMs), "", stored(weightKg, fat, water, muscle, valuesJson),
+            id, userId, Date(dateMs), "", stored(weightKg, fat, water, muscle, valuesJson.takeUnless { dateMs in dropGenericValues }),
             source = "provider:$callingPackage" + (source?.let { "/$it" } ?: "")
         )
         return true
@@ -125,7 +131,7 @@ class FakeDataProvider(
         // Like the real provider: the passed values replace their counterparts, the rest stays.
         val existing = measurements.values.firstOrNull { it.userId == userId && it.date.time == dateMs }
         if (existing != null) {
-            val incoming = stored(weightKg, fat, water, muscle, valuesJson)
+            val incoming = stored(weightKg, fat, water, muscle, valuesJson.takeUnless { dateMs in dropGenericValues })
             val ids = incoming.mapTo(HashSet()) { it.identity }
             measurements[existing.id] = OpenScaleMeasurement.fromValues(
                 existing.id, userId, existing.date, existing.username,

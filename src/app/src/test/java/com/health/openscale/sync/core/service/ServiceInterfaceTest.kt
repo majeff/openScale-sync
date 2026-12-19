@@ -505,6 +505,117 @@ class ServiceInterfaceTest {
     }
 
     @Test
+    fun inbound_partialClinicalInsertIsNotConfirmedOrMarkedAsEdited() = runTest {
+        val b = inboundBackend()
+        val pressure = """[{"identity":"builtin.systolic_pressure","value":120},{"identity":"builtin.diastolic_pressure","value":80}]"""
+        b.inboundReadings += InboundMeasurement(timeMs = 5000, weightKg = null, valuesJson = pressure)
+        openScale.dropGenericValues += 5000L
+
+        assertTrue(b.runInbound(1) is SyncResult.Failure)
+        assertFalse(ctx.getSharedPreferences("inbound_origin_Fake", Context.MODE_PRIVATE).contains("1:5000"))
+
+        openScale.dropGenericValues.clear()
+        assertEquals(InboundStats(updated = 1), (b.runInbound(1) as SyncResult.Success).data)
+        val saved = openScale.measurements.values.single()
+        assertEquals(120f, saved.values.single { it.isBuiltin("SYSTOLIC_PRESSURE") }.value!!, 0f)
+        assertEquals(80f, saved.values.single { it.isBuiltin("DIASTOLIC_PRESSURE") }.value!!, 0f)
+    }
+
+    @Test
+    fun inbound_partialClinicalUpdateIsNotConfirmedAndCanBeRetried() = runTest {
+        val b = inboundBackend(m(1, 1000))
+        val pressure = """[{"identity":"builtin.systolic_pressure","value":120},{"identity":"builtin.diastolic_pressure","value":80}]"""
+        b.inboundReadings += InboundMeasurement(timeMs = 1000, weightKg = 81f, valuesJson = pressure)
+        openScale.dropGenericValues += 1000L
+
+        assertTrue(b.runInbound(1) is SyncResult.Failure)
+        assertFalse(ctx.getSharedPreferences("inbound_origin_Fake", Context.MODE_PRIVATE).contains("1:1000"))
+        assertEquals(81f, openScale.measurements.getValue(1).weight, 0f)
+
+        openScale.dropGenericValues.clear()
+        assertEquals(InboundStats(updated = 1), (b.runInbound(1) as SyncResult.Success).data)
+        assertEquals(2, openScale.measurements.getValue(1).values.count {
+            it.isBuiltin("SYSTOLIC_PRESSURE") || it.isBuiltin("DIASTOLIC_PRESSURE")
+        })
+    }
+
+    @Test
+    fun inbound_partialUpdateOfAnExistingImportCanRetryAfterRestart() = runTest {
+        val b = inboundBackend()
+        b.inboundReadings += InboundMeasurement(timeMs = 1000, weightKg = 80f)
+        assertTrue(b.runInbound(1) is SyncResult.Success)
+        val pressure = """[{"identity":"builtin.systolic_pressure","value":120},{"identity":"builtin.diastolic_pressure","value":80}]"""
+        b.inboundReadings.clear()
+        b.inboundReadings += InboundMeasurement(timeMs = 1000, weightKg = 81f, valuesJson = pressure)
+        openScale.dropGenericValues += 1000L
+        assertTrue(b.runInbound(1) is SyncResult.Failure)
+
+        openScale.dropGenericValues.clear()
+        val restarted = inboundBackend()
+        restarted.inboundReadings += b.inboundReadings
+        assertEquals(InboundStats(updated = 1), (restarted.runInbound(1) as SyncResult.Success).data)
+        assertEquals(2, openScale.measurements.values.single().values.count {
+            it.isBuiltin("SYSTOLIC_PRESSURE") || it.isBuiltin("DIASTOLIC_PRESSURE")
+        })
+    }
+
+    @Test
+    fun inbound_userEditAfterPartialUpdateIsNotOverwritten() = runTest {
+        val b = inboundBackend()
+        b.inboundReadings += InboundMeasurement(timeMs = 1000, weightKg = 80f)
+        b.runInbound(1)
+        val pressure = """[{"identity":"builtin.systolic_pressure","value":120}]"""
+        b.inboundReadings.clear()
+        b.inboundReadings += InboundMeasurement(timeMs = 1000, weightKg = 81f, valuesJson = pressure)
+        openScale.dropGenericValues += 1000L
+        assertTrue(b.runInbound(1) is SyncResult.Failure)
+        val saved = openScale.measurements.values.single()
+        openScale.put(OpenScaleMeasurement.fromValues(
+            saved.id, saved.userId, saved.date, saved.username,
+            saved.values.map { if (it.isBuiltin("WEIGHT")) it.copy(value = 79f) else it }, saved.source
+        ))
+        openScale.dropGenericValues.clear()
+
+        assertEquals(InboundStats(), (b.runInbound(1) as SyncResult.Success).data)
+        assertEquals(79f, openScale.measurements.values.single().weight, 0f)
+        assertTrue(openScale.measurements.values.single().values.none { it.isBuiltin("SYSTOLIC_PRESSURE") })
+    }
+
+    @Test
+    fun inbound_userDeletionAfterPartialInsertIsRespectedUntilImportsAreCleared() = runTest {
+        val b = inboundBackend()
+        val glucose = """[{"identity":"builtin.blood_glucose","value":100}]"""
+        b.inboundReadings += InboundMeasurement(timeMs = 5000, weightKg = null, valuesJson = glucose)
+        openScale.dropGenericValues += 5000L
+        assertTrue(b.runInbound(1) is SyncResult.Failure)
+        openScale.measurements.clear()
+        openScale.dropGenericValues.clear()
+
+        assertEquals(InboundStats(), (b.runInbound(1) as SyncResult.Success).data)
+        assertTrue(openScale.measurements.isEmpty())
+        b.forgetImports(1)
+        assertEquals(InboundStats(imported = 1), (b.runInbound(1) as SyncResult.Success).data)
+    }
+
+    @Test
+    fun inbound_clinicalInsertRaceDoesNotClaimAnotherSourcesRecord() = runTest {
+        val b = inboundBackend()
+        val glucose = """[{"identity":"builtin.blood_glucose","value":100}]"""
+        b.inboundReadings += InboundMeasurement(timeMs = 5000, weightKg = null, valuesJson = glucose)
+        openScale.insertRaces[5000] = OpenScaleMeasurement.fromValues(
+            3, 1, Date(5000), "", OpenScaleMeasurementValue.parseList(glucose), source = "manual"
+        )
+
+        assertTrue(b.runInbound(1) is SyncResult.Failure)
+        assertFalse(ctx.getSharedPreferences("inbound_origin_Fake", Context.MODE_PRIVATE).contains("1:5000"))
+        assertEquals("manual", openScale.measurements.getValue(3).source)
+
+        openScale.updateChangesNothing += 5000L
+        assertEquals(InboundStats(), (b.runInbound(1) as SyncResult.Success).data)
+        assertFalse(ctx.getSharedPreferences("inbound_origin_Fake", Context.MODE_PRIVATE).contains("1:5000"))
+    }
+
+    @Test
     fun inbound_surfacesProviderInsertAndUpdateExceptions() = runTest {
         val b = inboundBackend(m(1, 1000))
         b.inboundReadings += InboundMeasurement(timeMs = 1000, weightKg = 81f)

@@ -588,6 +588,7 @@ abstract class ServiceInterface (
     }
 
     private fun originKey(userId: Int, timeMs: Long) = "$userId:$timeMs"
+    private fun partialOriginKey(userId: Int, timeMs: Long) = "partial:${originKey(userId, timeMs)}"
 
     /**
      * The measured values of [m] — not the derived ones: openScale recalculates BMI and the like on
@@ -603,12 +604,16 @@ abstract class ServiceInterface (
      * next import brings in everything this backend has again.
      */
     fun forgetImports(userId: Int) = originPrefs.edit {
-        originPrefs.all.keys.filter { it.startsWith("$userId:") }.forEach { remove(it) }
+        originPrefs.all.keys.filter {
+            it.startsWith("$userId:") || it.startsWith("partial:$userId:")
+        }.forEach { remove(it) }
     }
 
     /** Imported from this backend and changed by the user since. */
     private fun isEditedImport(m: OpenScaleMeasurement): Boolean {
         val key = originKey(m.userId, m.date.time)
+        val partialKey = partialOriginKey(m.userId, m.date.time)
+        if (originPrefs.contains(partialKey)) return originPrefs.getLong(partialKey, 0L) != fingerprint(m)
         return originPrefs.contains(key) && originPrefs.getLong(key, 0L) != fingerprint(m)
     }
 
@@ -616,6 +621,8 @@ abstract class ServiceInterface (
     private fun isImported(m: OpenScaleMeasurement): Boolean {
         if (exportsUnchangedImports) return false
         val key = originKey(m.userId, m.date.time)
+        val partialKey = partialOriginKey(m.userId, m.date.time)
+        if (originPrefs.contains(partialKey)) return originPrefs.getLong(partialKey, 0L) == fingerprint(m)
         if (originPrefs.contains(key)) return originPrefs.getLong(key, 0L) == fingerprint(m)
         // No fingerprint (this app reinstalled or its data cleared): openScale still records that
         // this backend imported it. Whether the user edited it since can no longer be told, so it
@@ -710,9 +717,8 @@ abstract class ServiceInterface (
         val exportedSeconds = ledgerSnapshot().values.groupBy({ it.userId }, { it.dateMs / 1000 })
             .mapValues { it.value.toHashSet() }
 
-        var updated = 0
-        val attempted = HashMap<Int, MutableList<Long>>()
-        val leftAlone = HashSet<String>()
+        data class Attempt(val reading: InboundMeasurement, val inserted: Boolean, val changed: Boolean)
+        val attempted = HashMap<Int, MutableList<Attempt>>()
         val duplicateKeys = items.groupBy { originKey(it.userId ?: userId, it.timeMs) }
             .filterValues { readings -> readings.size > 1 && readings.any { it.weightKg == null } }.keys
         var collision = false
@@ -731,48 +737,53 @@ abstract class ServiceInterface (
             when {
                 key in duplicateKeys || conflictsWithExisting -> {
                     Timber.w("%s: conflicting inbound readings for user=%d at %d", viewModel().getName(), target, m.timeMs)
-                    leftAlone += key
                     collision = true
                 }
                 // The source sends its reading again on every run; it must not undo what the user
                 // did with it here: an edit, or deleting it.
-                existing != null && isEditedImport(existing) -> leftAlone += key
-                existing == null && originPrefs.contains(key) -> leftAlone += key
-                existing == null && m.timeMs / 1000 in exportedSeconds[target].orEmpty() -> leftAlone += key
+                existing != null && isEditedImport(existing) -> Unit
+                existing == null && (originPrefs.contains(key) || originPrefs.contains(partialOriginKey(target, m.timeMs))) -> Unit
+                existing == null && m.timeMs / 1000 in exportedSeconds[target].orEmpty() -> Unit
                 existing != null -> {
-                    if (openScaleDataService.updateMeasurement(
-                            target, m.timeMs, m.weightKg, m.fatPct, m.waterPct, m.musclePct, m.valuesJson)
-                    ) updated++
-                    else if (!inboundMatches(existing, m)) {
-                        val latest = openScaleDataService.getMeasurements(OpenScaleUser(target, ""))
-                            .firstOrNull { it.date.time == m.timeMs }
-                        if (latest == null || !inboundMatches(latest, m)) {
-                            leftAlone += key
-                            writeFailed = true
-                        }
-                    }
+                    val changed = openScaleDataService.updateMeasurement(
+                        target, m.timeMs, m.weightKg, m.fatPct, m.waterPct, m.musclePct, m.valuesJson
+                    )
+                    attempted.getOrPut(target) { mutableListOf() } += Attempt(m, inserted = false, changed = changed)
                 }
                 else -> {
                     if (openScaleDataService.insertMeasurement(
                             target, m.timeMs, m.weightKg, m.fatPct, m.waterPct, m.musclePct, m.valuesJson,
                             source = viewModel().getName())
-                    ) attempted.getOrPut(target) { mutableListOf() } += m.timeMs
+                    ) attempted.getOrPut(target) { mutableListOf() } += Attempt(m, inserted = true, changed = true)
                     else writeFailed = true
                 }
             }
         }
 
-        // Confirm the inserts against openScale instead of trusting "the call did not throw", and
-        // fingerprint what openScale now holds for every reading taken from this backend.
+        // 逐一確認所有欄位確實寫入，才能計數並記錄來源，避免部分寫入後無法重試。
         var imported = 0
-        for (target in items.mapTo(HashSet()) { it.userId ?: userId }) {
+        var updated = 0
+        for ((target, writes) in attempted) {
             val now = openScaleDataService.getMeasurements(OpenScaleUser(target, "")).associateBy { it.date.time }
-            imported += attempted[target].orEmpty().count { it in now }
-            if (attempted[target].orEmpty().any { it !in now }) writeFailed = true
             originPrefs.edit {
-                items.filter { (it.userId ?: userId) == target }.forEach { r ->
-                    val key = originKey(target, r.timeMs)
-                    if (key !in leftAlone) now[r.timeMs]?.let { putLong(key, fingerprint(it)) }
+                writes.forEach { attempt ->
+                    val saved = now[attempt.reading.timeMs]
+                    val wrongSource = attempt.inserted && attempt.reading.weightKg == null &&
+                        saved?.source != "provider:${context.packageName}/${viewModel().getName()}"
+                    if (saved == null || wrongSource || !inboundMatches(saved, attempt.reading)) {
+                        writeFailed = true
+                        if (saved != null && !wrongSource && (attempt.inserted || attempt.changed)) {
+                            putLong(partialOriginKey(target, attempt.reading.timeMs), fingerprint(saved))
+                        }
+                    } else {
+                        if (attempt.inserted) imported++ else if (attempt.changed) updated++
+                        val key = originKey(target, attempt.reading.timeMs)
+                        val unchangedForeignClinical = attempt.reading.weightKg == null && !attempt.inserted &&
+                            !attempt.changed && !originPrefs.contains(key) &&
+                            saved.source != "provider:${context.packageName}/${viewModel().getName()}"
+                        if (!unchangedForeignClinical) putLong(key, fingerprint(saved))
+                        remove(partialOriginKey(target, attempt.reading.timeMs))
+                    }
                 }
             }
         }
