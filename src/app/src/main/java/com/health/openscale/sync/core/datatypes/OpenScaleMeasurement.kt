@@ -57,7 +57,7 @@ data class OpenScaleMeasurementValue(
     companion object {
         private val CLINICAL_IDENTITIES = setOf(
             "builtin.systolic_pressure", "builtin.diastolic_pressure",
-            "builtin.blood_glucose", "builtin.uric_acid"
+            "builtin.blood_glucose", "builtin.uric_acid", "builtin.glucose_meal_context"
         )
 
         /** Parses openScale's generic, self-describing value JSON (the "values"/"values_json"

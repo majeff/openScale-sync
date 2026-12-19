@@ -92,6 +92,7 @@ internal class HealthConnectClinicalSync(
                 time = measurement.date.toInstant(),
                 zoneOffset = zoneOffset(measurement),
                 level = BloodGlucose.milligramsPerDeciliter(value(measurement, GLUCOSE, GLUCOSE_UNIT)),
+                relationToMeal = glucoseRelationToMeal(measurement),
                 metadata = metadata(measurement, "blood_glucose")
             )
         }
@@ -152,6 +153,22 @@ internal class HealthConnectClinicalSync(
         return number.toDouble()
     }
 
+    private fun glucoseRelationToMeal(measurement: OpenScaleMeasurement): Int {
+        val entries = measurement.values.filter { it.identity == GLUCOSE_MEAL_CONTEXT }
+        require(entries.size <= 1) { "Expected at most one glucose meal context" }
+        val entry = entries.singleOrNull() ?: return BloodGlucoseRecord.RELATION_TO_MEAL_UNKNOWN
+        require(!entry.isDerived && entry.unit.isEmpty() && entry.value == null) {
+            "Invalid glucose meal context"
+        }
+        return when (entry.text) {
+            "fasting" -> BloodGlucoseRecord.RELATION_TO_MEAL_FASTING
+            "before_meal" -> BloodGlucoseRecord.RELATION_TO_MEAL_BEFORE_MEAL
+            "after_meal" -> BloodGlucoseRecord.RELATION_TO_MEAL_AFTER_MEAL
+            "general" -> BloodGlucoseRecord.RELATION_TO_MEAL_GENERAL
+            else -> throw IllegalArgumentException("Unknown glucose meal context")
+        }
+    }
+
     private fun metadata(measurement: OpenScaleMeasurement, type: String): Metadata {
         val id = clientRecordId(measurement.id, type)
         val version = nextClientRecordVersion()
@@ -188,6 +205,7 @@ internal class HealthConnectClinicalSync(
         private const val SYSTOLIC = "builtin.systolic_pressure"
         private const val DIASTOLIC = "builtin.diastolic_pressure"
         private const val GLUCOSE = "builtin.blood_glucose"
+        private const val GLUCOSE_MEAL_CONTEXT = "builtin.glucose_meal_context"
         private const val PRESSURE_UNIT = "mm[Hg]"
         private const val GLUCOSE_UNIT = "mg/dL"
         private const val VERSION_KEY = "clinical_record_version"

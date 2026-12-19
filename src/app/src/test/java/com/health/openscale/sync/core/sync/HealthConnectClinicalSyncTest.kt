@@ -71,6 +71,36 @@ class HealthConnectClinicalSyncTest {
     }
 
     @Test
+    fun writesRecognizedGlucoseMealContexts() = runTest {
+        val expected = mapOf(
+            "fasting" to BloodGlucoseRecord.RELATION_TO_MEAL_FASTING,
+            "before_meal" to BloodGlucoseRecord.RELATION_TO_MEAL_BEFORE_MEAL,
+            "after_meal" to BloodGlucoseRecord.RELATION_TO_MEAL_AFTER_MEAL,
+            "general" to BloodGlucoseRecord.RELATION_TO_MEAL_GENERAL,
+        )
+        for ((text, relation) in expected) {
+            val meal = OpenScaleMeasurementValue("builtin.glucose_meal_context", "", "", false, text = text)
+            assertTrue(sync.writeBloodGlucose(measurement(value("builtin.blood_glucose", 108f, "mg/dL"), meal)) is SyncResult.Success)
+            assertEquals(relation, (client.written.last().single() as BloodGlucoseRecord).relationToMeal)
+        }
+    }
+
+    @Test
+    fun rejectsUnknownOrAmbiguousGlucoseMealContexts() = runTest {
+        val glucose = value("builtin.blood_glucose", 108f, "mg/dL")
+        val unknown = OpenScaleMeasurementValue("builtin.glucose_meal_context", "", "", false, text = "future_value")
+        val known = unknown.copy(text = "before_meal")
+        val failures = listOf(
+            sync.writeBloodGlucose(measurement(glucose, unknown)),
+            sync.writeBloodGlucose(measurement(glucose, known, known)),
+            sync.writeBloodGlucose(measurement(glucose, known.copy(isDerived = true))),
+            sync.writeBloodGlucose(measurement(glucose, known.copy(text = null))),
+        )
+        assertTrue(failures.all { it is SyncResult.Failure && it.errorType == SyncResult.ErrorType.INVALID_DATA })
+        assertTrue(client.written.isEmpty())
+    }
+
+    @Test
     fun repeatedWritesUseIncreasingVersionsEvenAfterRecreatingTheAdapter() = runTest {
         assertTrue(sync.writeBloodPressure(pressure()) is SyncResult.Success)
         val recreated = HealthConnectClinicalSync(client, versionPreferences)
