@@ -21,6 +21,7 @@ import android.content.ContentResolver
 import android.content.ContentValues
 import android.content.Context
 import android.content.SharedPreferences
+import android.database.Cursor
 import android.net.Uri
 import com.health.openscale.sync.core.datatypes.OpenScaleMeasurement
 import com.health.openscale.sync.core.datatypes.OpenScaleMeasurementValue
@@ -91,11 +92,15 @@ open class OpenScaleDataProvider(
             if (idColumn < 0 || usernameColumn < 0) {
                 throw OpenScaleUnavailableException("User cursor from '$authority' is missing _ID or username")
             }
+            val ids = HashSet<Int>()
             while (record.moveToNext()) {
-                if (record.isNull(idColumn) || record.isNull(usernameColumn)) {
-                    throw OpenScaleUnavailableException("User row from '$authority' is missing _ID or username")
+                if (record.getType(idColumn) != Cursor.FIELD_TYPE_INTEGER ||
+                    record.getType(usernameColumn) != Cursor.FIELD_TYPE_STRING) {
+                    throw OpenScaleUnavailableException("User row from '$authority' has an invalid _ID or username")
                 }
-                users.add(OpenScaleUser(record.getInt(idColumn), record.getString(usernameColumn)))
+                val id = record.getInt(idColumn)
+                if (!ids.add(id)) throw OpenScaleUnavailableException("User cursor from '$authority' contains duplicate IDs")
+                users.add(OpenScaleUser(id, record.getString(usernameColumn)))
             }
         }
 
@@ -189,10 +194,17 @@ open class OpenScaleDataProvider(
             if (idColumn < 0 || dateColumn < 0 || valuesColumn < 0) {
                 throw OpenScaleUnavailableException("Measurement cursor from '$authority' is missing _ID, datetime, or values_json")
             }
+            val ids = HashSet<Int>()
             while (record.moveToNext()) {
-                if (record.isNull(idColumn) || record.isNull(dateColumn) || record.isNull(valuesColumn)) {
-                    throw OpenScaleUnavailableException("Measurement row from '$authority' is missing _ID, datetime, or values_json")
+                if (record.getType(idColumn) != Cursor.FIELD_TYPE_INTEGER ||
+                    record.getType(dateColumn) != Cursor.FIELD_TYPE_INTEGER ||
+                    record.getType(valuesColumn) != Cursor.FIELD_TYPE_STRING ||
+                    (sourceColumn >= 0 && record.getType(sourceColumn) != Cursor.FIELD_TYPE_NULL &&
+                        record.getType(sourceColumn) != Cursor.FIELD_TYPE_STRING)) {
+                    throw OpenScaleUnavailableException("Measurement row from '$authority' has invalid field types")
                 }
+                val id = record.getInt(idColumn)
+                if (!ids.add(id)) throw OpenScaleUnavailableException("Measurement cursor from '$authority' contains duplicate IDs")
                 val parsedValues = try {
                     OpenScaleMeasurementValue.parseRequiredList(record.getString(valuesColumn))
                 } catch (e: IllegalArgumentException) {
@@ -200,7 +212,7 @@ open class OpenScaleDataProvider(
                 }
                 measurements.add(
                     OpenScaleMeasurement.fromValues(
-                        record.getInt(idColumn), openScaleUser.id, Date(record.getLong(dateColumn)),
+                        id, openScaleUser.id, Date(record.getLong(dateColumn)),
                         openScaleUser.username, parsedValues,
                         if (sourceColumn >= 0) record.getString(sourceColumn) else null
                     )

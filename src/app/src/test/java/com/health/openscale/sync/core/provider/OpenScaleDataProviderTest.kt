@@ -82,6 +82,10 @@ class OpenScaleDataProviderTest {
         rejects { provider.getMeasurements(user) }
         receiver.rows = listOf(arrayOf(1, 1000L, null))
         rejects { provider.getMeasurements(user) }
+        receiver.rows = listOf(arrayOf(1, "bad time", "[]"))
+        rejects { provider.getMeasurements(user) }
+        receiver.rows = listOf(arrayOf(1, 1000L, "[]"), arrayOf(1, 2000L, "[]"))
+        rejects { provider.getMeasurements(user) }
         receiver.columns = arrayOf("_ID", "datetime")
         receiver.rows = emptyList()
         rejects { provider.getMeasurements(user) }
@@ -89,6 +93,8 @@ class OpenScaleDataProviderTest {
         rejects { provider.getUsers() }
         receiver.columns = arrayOf("_ID", "username")
         receiver.rows = listOf(arrayOf(1, "Alice"), arrayOf(null, "Bob"))
+        rejects { provider.getUsers() }
+        receiver.rows = listOf(arrayOf(1, "Alice"), arrayOf(1, "Bob"))
         rejects { provider.getUsers() }
 
         receiver.columns = arrayOf("_ID", "datetime", "values_json")
