@@ -423,8 +423,12 @@ abstract class ServiceInterface (
     /** Value fingerprint (weight/fat/water/muscle + generic values) to detect content edits. The
      *  timestamp is deliberately NOT part of it — a time change is detected separately (ledger
      *  dateMs vs current) and handled as a move, since backends key records by (user, time). */
-    private fun contentHash(m: OpenScaleMeasurement): Long =
-        listOf(m.weight, m.body_fat, m.water, m.muscle, m.values).hashCode().toLong()
+    // 分類服務可只比較自己同步的欄位，避免其他類別變更造成誤回寫。
+    protected open fun fingerprintMeasurement(measurement: OpenScaleMeasurement): OpenScaleMeasurement = measurement
+
+    private fun contentHash(m: OpenScaleMeasurement): Long = fingerprintMeasurement(m).let {
+        listOf(it.weight, it.body_fat, it.water, it.muscle, it.values).hashCode().toLong()
+    }
 
     /**
      * Diffs [current] (the authoritative openScale measurements for this backend's users) against
@@ -595,7 +599,7 @@ abstract class ServiceInterface (
      * its own (also for imported measurements), and such a recalculation is not an edit.
      */
     private fun fingerprint(m: OpenScaleMeasurement): Long =
-        m.values.filterNot { it.isDerived }
+        fingerprintMeasurement(m).values.filterNot { it.isDerived }
             .map { "${it.identity}=${it.value}=${it.text}" }
             .sorted().hashCode().toLong()
 
@@ -829,6 +833,8 @@ abstract class ServiceInterface (
     protected abstract suspend fun insert(measurement: OpenScaleMeasurement) : SyncResult<Unit>
     protected abstract suspend fun update(measurement: OpenScaleMeasurement) : SyncResult<Unit>
     protected abstract suspend fun delete(userId: Int, date: Date) : SyncResult<Unit>
+    protected open suspend fun deleteMeasurement(measurementId: Int, userId: Int, date: Date): SyncResult<Unit> =
+        delete(userId, date)
     protected abstract suspend fun clear(userId: Int) : SyncResult<Unit>
 
     // Bulk apply for mass sync (reconcile / initial export). The DEFAULT just loops the single-item
@@ -990,7 +996,7 @@ abstract class ServiceInterface (
             val prev = ledgerEntry(op.id)
             if (prev != null && prev.dateMs != op.dateMs) {
                 val removed = if (prev.oldRecordDeleted) SyncResult.Success(Unit)
-                    else delete(prev.userId, Date(prev.dateMs))
+                    else deleteMeasurement(op.id, prev.userId, Date(prev.dateMs))
                 if (removed is SyncResult.Failure) removed else {
                     if (!prev.oldRecordDeleted) ledgerMarkOldRecordDeleted(op.id)
                     insert(m).also { if (it is SyncResult.Success) ledgerRecord(op.id, m) }
@@ -1004,7 +1010,7 @@ abstract class ServiceInterface (
         "delete" -> {
             val prev = ledgerEntry(op.id)
             val removed = if (prev?.oldRecordDeleted == true) SyncResult.Success(Unit)
-                else delete(prev?.userId ?: op.userId, Date(prev?.dateMs ?: op.dateMs))
+                else deleteMeasurement(op.id, prev?.userId ?: op.userId, Date(prev?.dateMs ?: op.dateMs))
             removed.also { if (it is SyncResult.Success) ledgerForget(op.id) }
         }
         "clear"  -> clear(op.userId).also { if (it is SyncResult.Success) ledgerClearUser(op.userId) }

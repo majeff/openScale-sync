@@ -136,6 +136,7 @@ class ServiceInterfaceTest {
         backend.wire.clear()
         backend.submit(backend.pendingOp("update", m(7, 2000)))   // same id, new time
         assertEquals(listOf("delete@1000/u1", "insert#7@2000"), backend.wire)
+        assertEquals(listOf(7), backend.deletedMeasurementIds)
 
         // After the move the ledger sits at the new time → editing the value there is a plain update.
         backend.wire.clear()
@@ -147,6 +148,7 @@ class ServiceInterfaceTest {
     fun delete_forgetsLedgerEntry() = runTest {
         backend.submit(backend.pendingOp("insert", m(7, 1000)))
         backend.submit(PendingOp("delete", id = 7, userId = 1, dateMs = 1000))
+        assertEquals(listOf(7), backend.deletedMeasurementIds)
         backend.wire.clear()
         // id 7 is gone from the ledger → reconciling against an empty openScale issues no delete.
         assertTrue(backend.reconcile(emptyList()) is SyncResult.Success)
@@ -201,6 +203,7 @@ class ServiceInterfaceTest {
         // The stale op would have resurrected it; re-deriving turns it into the delete that never
         // made it out.
         assertEquals(listOf("delete@1000/u1"), backend.wire)
+        assertEquals(listOf(7), backend.deletedMeasurementIds)
         assertEquals(0, backend.pendingRetryCount())
     }
 
@@ -762,6 +765,43 @@ class ServiceInterfaceTest {
     }
 
     @Test
+    fun categoryFingerprintIgnoresUnrelatedChangesForOriginAndExportLedger() = runTest {
+        val b = inboundBackend(m(1, 1000))
+        b.acceptsWeightless = true
+        b.fingerprintProjection = { measurement ->
+            OpenScaleMeasurement.fromValues(
+                measurement.id, measurement.userId, measurement.date, measurement.username,
+                measurement.values.filter { it.isBuiltin("SYSTOLIC_PRESSURE") || it.isBuiltin("DIASTOLIC_PRESSURE") },
+                measurement.source
+            )
+        }
+        b.inboundReadings += InboundMeasurement(
+            timeMs = 1000, weightKg = null,
+            valuesJson = """[{"identity":"builtin.systolic_pressure","value":120},{"identity":"builtin.diastolic_pressure","value":80}]"""
+        )
+        assertTrue(b.runInbound(1) is SyncResult.Success)
+        val imported = openScale.measurements.getValue(1)
+        fun change(measurement: OpenScaleMeasurement, key: String, value: Float) =
+            OpenScaleMeasurement.fromValues(
+                measurement.id, measurement.userId, measurement.date, measurement.username,
+                measurement.values.map { if (it.isBuiltin(key)) it.copy(value = value) else it },
+                measurement.source
+            )
+
+        val weightChanged = change(imported, "WEIGHT", 81f)
+        openScale.put(weightChanged)
+        assertEquals(1, (b.reconcile(listOf(weightChanged)) as SyncResult.Success).data.unchanged)
+        assertTrue(b.written.isEmpty())
+
+        val pressureChanged = change(weightChanged, "SYSTOLIC_PRESSURE", 125f)
+        assertEquals(1, (b.reconcile(listOf(pressureChanged)) as SyncResult.Success).data.inserted)
+        b.written.clear()
+        val weightChangedAgain = change(pressureChanged, "WEIGHT", 82f)
+        assertEquals(1, (b.reconcile(listOf(weightChangedAgain)) as SyncResult.Success).data.unchanged)
+        assertTrue(b.written.isEmpty())
+    }
+
+    @Test
     fun editedImport_goesOutAsOurs() = runTest {
         val b = inboundBackend()
         b.inboundReadings += InboundMeasurement(timeMs = 5000, weightKg = 81f, fatPct = 20f)
@@ -1105,6 +1145,7 @@ class ServiceInterfaceTest {
         backend.wire.clear()
         backend.retryPending()
         assertEquals(listOf("delete@1000/u1", "insert#7@2000"), backend.wire)
+        assertEquals(listOf(7, 7), backend.deletedMeasurementIds)
         assertEquals(0, backend.pendingRetryCount())
 
         backend.wire.clear()

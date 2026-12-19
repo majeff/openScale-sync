@@ -163,6 +163,9 @@ class FakeBackend(
     override val exportsUnchangedImports: Boolean get() = keepsImported
     var acceptsWeightless = false
     override fun supportsWeightlessMeasurement(measurement: OpenScaleMeasurement): Boolean = acceptsWeightless
+    var fingerprintProjection: (OpenScaleMeasurement) -> OpenScaleMeasurement = { it }
+    override fun fingerprintMeasurement(measurement: OpenScaleMeasurement): OpenScaleMeasurement =
+        fingerprintProjection(measurement)
 
     /** Every raw wire op in order, e.g. "insert#7@1000", "delete@1000", "clear:1", "connect", "insertAll(3)". */
     val wire = mutableListOf<String>()
@@ -234,6 +237,12 @@ class FakeBackend(
 
     override suspend fun delete(userId: Int, date: Date): SyncResult<Unit> {
         wire += "delete@${date.time}/u$userId"; return next()
+    }
+
+    val deletedMeasurementIds = mutableListOf<Int>()
+    override suspend fun deleteMeasurement(measurementId: Int, userId: Int, date: Date): SyncResult<Unit> {
+        deletedMeasurementIds += measurementId
+        return super.deleteMeasurement(measurementId, userId, date)
     }
 
     override suspend fun clear(userId: Int): SyncResult<Unit> {
