@@ -50,14 +50,11 @@ object DriveArchive {
         measurements.sortedBy { it.date.time }.forEach { measurement ->
             val year = Instant.ofEpochMilli(measurement.date.time).atZone(zone).year
             measurement.values.filter { it.value != null || it.text != null }
-                .groupBy { it.identity.substringBefore('.') }
-                .forEach { (namespace, values) ->
-                    val categories = values.groupBy(::categoryOf)
-                    categories.forEach { (category, categoryValues) ->
-                        val key = Key(measurement.userId, "$namespace.$category", year)
-                        partitions.getOrPut(key) { mutableListOf() }
-                            .add(Entry(measurement.id, measurement.date.time, categoryValues))
-                    }
+                .groupBy { it.identity }
+                .forEach { (category, categoryValues) ->
+                    val key = Key(measurement.userId, category, year)
+                    partitions.getOrPut(key) { mutableListOf() }
+                        .add(Entry(measurement.id, measurement.date.time, categoryValues))
                 }
         }
         return partitions.map { (key, entries) -> encode(key, entries) }
@@ -93,14 +90,6 @@ object DriveArchive {
             val values = fragments.flatMap { it.values }.distinctBy { it.identity }
             OpenScaleMeasurement.fromValues(fragments.first().id, key.first, Date(key.second), "", values)
         }.sortedWith(compareBy<OpenScaleMeasurement> { it.userId }.thenBy { it.date.time })
-
-    private fun categoryOf(value: OpenScaleMeasurementValue): String = when (value.identity) {
-        "builtin.weight", "builtin.body_fat", "builtin.water", "builtin.muscle", "builtin.bone",
-        "builtin.lbm", "builtin.bmi", "builtin.bmr", "builtin.tdee" -> "body"
-        "builtin.systolic_pressure", "builtin.diastolic_pressure" -> "blood-pressure"
-        "builtin.blood_glucose", "builtin.glucose_meal_context" -> "blood-glucose"
-        else -> "other"
-    }
 
     private fun sha256(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256")
         .digest(bytes).joinToString("") { "%02x".format(it) }

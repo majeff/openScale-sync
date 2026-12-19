@@ -25,13 +25,17 @@ class DriveArchiveTest {
             utc
         )
 
-        assertEquals(4, archives.size)
+        assertEquals(8, archives.size)
         assertEquals(
             setOf(
-                "openscale-u7-builtin.body-2024.json.gz",
-                "openscale-u7-builtin.body-2025.json.gz",
-                "openscale-u7-builtin.blood-pressure-2025.json.gz",
-                "openscale-u8-builtin.body-2025.json.gz"
+                "openscale-u7-builtin.weight-2024.json.gz",
+                "openscale-u7-builtin.body_fat-2024.json.gz",
+                "openscale-u7-builtin.weight-2025.json.gz",
+                "openscale-u7-builtin.body_fat-2025.json.gz",
+                "openscale-u7-builtin.systolic_pressure-2025.json.gz",
+                "openscale-u7-builtin.diastolic_pressure-2025.json.gz",
+                "openscale-u8-builtin.weight-2025.json.gz",
+                "openscale-u8-builtin.body_fat-2025.json.gz"
             ),
             archives.mapTo(mutableSetOf()) { it.fileName }
         )
@@ -81,8 +85,10 @@ class DriveArchiveTest {
     @Test
     fun decode_restoresMeasurements() {
         val original = measurement(9, 3, "2025-03-04", body())
-        val archive = DriveArchive.split(listOf(original), utc).single()
-        val restored = DriveArchive.toMeasurements(DriveArchive.decode(archive.compressed)).single()
+        val archives = DriveArchive.split(listOf(original), utc)
+        val restored = DriveArchive.mergeFragments(
+            archives.flatMap { DriveArchive.toMeasurements(DriveArchive.decode(it.compressed)) }
+        ).single()
 
         assertEquals(original.id, restored.id)
         assertEquals(original.userId, restored.userId)
