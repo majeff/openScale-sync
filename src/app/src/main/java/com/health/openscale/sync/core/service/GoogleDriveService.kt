@@ -41,6 +41,7 @@ class GoogleDriveService(
     private val authorizationClient = Identity.getAuthorizationClient(context)
     private var accessToken: String? = null
     private lateinit var authorizationLauncher: ActivityResultLauncher<IntentSenderRequest>
+    private lateinit var authorizationActivity: ComponentActivity
     private var pendingAuthorization: CompletableDeferred<String?>? = null
     private val driveSync = DriveSync(
         OkHttpClient.Builder()
@@ -103,6 +104,7 @@ class GoogleDriveService(
 
     override fun registerActivityResultLauncher(activity: ComponentActivity) {
         super.registerActivityResultLauncher(activity)
+        authorizationActivity = activity
         authorizationLauncher = activity.registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
             viewModel.setAuthorizing(false)
             try {
@@ -122,6 +124,12 @@ class GoogleDriveService(
         }
     }
 
+    suspend fun authorizeInteractively() {
+        runCatching { authorize(interactive = true) }.onFailure { error ->
+            setErrorMessage(error.message ?: context.getString(R.string.drive_not_authorized))
+        }
+    }
+
     private suspend fun authorize(interactive: Boolean = true) {
         if (accessToken != null) return
         if (interactive && !::authorizationLauncher.isInitialized) {
@@ -138,7 +146,9 @@ class GoogleDriveService(
                 val intent = result.pendingIntent
                 if (interactive && ::authorizationLauncher.isInitialized && intent != null) {
                     pendingAuthorization = deferred
-                    authorizationLauncher.launch(IntentSenderRequest.Builder(intent.intentSender).build())
+                    authorizationActivity.lifecycleScope.launch {
+                        authorizationLauncher.launch(IntentSenderRequest.Builder(intent.intentSender).build())
+                    }
                 } else {
                     viewModel.setAuthorizing(false)
                     deferred.complete(null)
@@ -176,7 +186,7 @@ class GoogleDriveService(
             Button(
                 enabled = viewModel.syncEnabled.value && !authorizing,
                 modifier = Modifier.fillMaxWidth(),
-                onClick = { activity.lifecycleScope.launch { authorize() } }
+                onClick = { activity.lifecycleScope.launch { authorizeInteractively() } }
             ) {
                 Text(stringResource(if (connected) R.string.drive_reauthorize else R.string.drive_authorize))
             }
