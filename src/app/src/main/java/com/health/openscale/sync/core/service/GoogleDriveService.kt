@@ -43,6 +43,8 @@ class GoogleDriveService(
     private lateinit var authorizationLauncher: ActivityResultLauncher<IntentSenderRequest>
     private lateinit var authorizationActivity: ComponentActivity
     private var pendingAuthorization: CompletableDeferred<String?>? = null
+    private enum class AuthorizationOutcome { PENDING, GRANTED, CANCELLED, FAILED }
+    @Volatile private var authorizationOutcome = AuthorizationOutcome.PENDING
     private val driveSync = DriveSync(
         OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
@@ -81,7 +83,9 @@ class GoogleDriveService(
             authorize(interactive = ::authorizationLauncher.isInitialized)
         }
         if (accessToken.isNullOrBlank()) {
-            viewModel.setSyncEnabled(false)
+            if (authorizationOutcome in setOf(AuthorizationOutcome.CANCELLED, AuthorizationOutcome.FAILED)) {
+                viewModel.setSyncEnabled(false)
+            }
             return SyncResult.Failure(SyncResult.ErrorType.PERMISSION_DENIED, context.getString(R.string.drive_not_authorized))
         }
         val relevant = current.filter { it.userId in changedUserIds }
@@ -115,11 +119,17 @@ class GoogleDriveService(
                 val data = if (result.resultCode == android.app.Activity.RESULT_OK) result.data else null
                 val authorization = if (data != null) authorizationClient.getAuthorizationResultFromIntent(data) else null
                 accessToken = authorization?.accessToken
-                viewModel.setConnected(!accessToken.isNullOrBlank())
+                authorizationOutcome = if (!accessToken.isNullOrBlank()) AuthorizationOutcome.GRANTED
+                    else if (result.resultCode == android.app.Activity.RESULT_CANCELED) AuthorizationOutcome.CANCELLED
+                    else AuthorizationOutcome.FAILED
+                viewModel.setConnected(authorizationOutcome == AuthorizationOutcome.GRANTED)
                 pendingAuthorization?.complete(accessToken)
                 pendingAuthorization = null
-                if (accessToken == null) setErrorMessage(context.getString(R.string.drive_not_authorized))
+                if (authorizationOutcome != AuthorizationOutcome.GRANTED) {
+                    setErrorMessage(context.getString(R.string.drive_not_authorized))
+                }
             } catch (error: ApiException) {
+                authorizationOutcome = AuthorizationOutcome.FAILED
                 viewModel.setConnected(false)
                 pendingAuthorization?.completeExceptionally(error)
                 pendingAuthorization = null
@@ -129,11 +139,15 @@ class GoogleDriveService(
     }
 
     suspend fun authorizeInteractively() {
+        authorizationOutcome = AuthorizationOutcome.PENDING
         val ok = runCatching { authorize(interactive = true); !accessToken.isNullOrBlank() }
             .onFailure { error ->
+                authorizationOutcome = AuthorizationOutcome.FAILED
                 setErrorMessage(error.message ?: context.getString(R.string.drive_not_authorized))
             }.getOrDefault(false)
-        if (!ok) viewModel.setSyncEnabled(false)
+        if (!ok && authorizationOutcome in setOf(AuthorizationOutcome.CANCELLED, AuthorizationOutcome.FAILED)) {
+            viewModel.setSyncEnabled(false)
+        }
     }
 
     private suspend fun authorize(interactive: Boolean = true) {
@@ -156,16 +170,20 @@ class GoogleDriveService(
                         authorizationLauncher.launch(IntentSenderRequest.Builder(intent.intentSender).build())
                     }
                 } else {
+                    authorizationOutcome = AuthorizationOutcome.PENDING
                     viewModel.setAuthorizing(false)
                     deferred.complete(null)
                 }
             } else {
                 accessToken = result.accessToken
-                viewModel.setConnected(!accessToken.isNullOrBlank())
+                authorizationOutcome = if (accessToken.isNullOrBlank()) AuthorizationOutcome.FAILED
+                    else AuthorizationOutcome.GRANTED
+                viewModel.setConnected(authorizationOutcome == AuthorizationOutcome.GRANTED)
                 viewModel.setAuthorizing(false)
                 deferred.complete(accessToken)
             }
         }.addOnFailureListener { error ->
+            authorizationOutcome = AuthorizationOutcome.FAILED
             viewModel.setConnected(false)
             viewModel.setAuthorizing(false)
             deferred.completeExceptionally(error)
