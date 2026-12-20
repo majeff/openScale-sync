@@ -78,6 +78,10 @@ class GoogleDriveService(
         changedUserIds: Set<Int>
     ): SyncResult<Unit> {
         if (accessToken.isNullOrBlank()) {
+            authorize(interactive = ::authorizationLauncher.isInitialized)
+        }
+        if (accessToken.isNullOrBlank()) {
+            viewModel.setSyncEnabled(false)
             return SyncResult.Failure(SyncResult.ErrorType.PERMISSION_DENIED, context.getString(R.string.drive_not_authorized))
         }
         val relevant = current.filter { it.userId in changedUserIds }
@@ -125,9 +129,11 @@ class GoogleDriveService(
     }
 
     suspend fun authorizeInteractively() {
-        runCatching { authorize(interactive = true) }.onFailure { error ->
-            setErrorMessage(error.message ?: context.getString(R.string.drive_not_authorized))
-        }
+        val ok = runCatching { authorize(interactive = true); !accessToken.isNullOrBlank() }
+            .onFailure { error ->
+                setErrorMessage(error.message ?: context.getString(R.string.drive_not_authorized))
+            }.getOrDefault(false)
+        if (!ok) viewModel.setSyncEnabled(false)
     }
 
     private suspend fun authorize(interactive: Boolean = true) {
