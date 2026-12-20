@@ -15,7 +15,7 @@ openScale-sync 將 openScale 的量測資料同步至外部服務。既有體重
 
 既有功能包括：
 
-- 支援 Health Connect、Wger、Endurain、SparkyFitness、InfluxDB、Webhook 與 MQTT 3.1／5.0，包含 Home Assistant 自動探索。
+- 支援 Health Connect、Wger、Endurain、SparkyFitness、InfluxDB、Webhook、MQTT 3.1／5.0 與 Google Drive（隱藏應用程式資料夾備份），MQTT 包含 Home Assistant 自動探索。
 - 即時同步新增、修改、刪除及清除操作。
 - 從 Health Connect、Wger 或 MQTT 匯入資料；可依服務選擇匯入、匯出或雙向同步。
 - 可選背景同步、手動完整同步、失敗重試與待同步紀錄顯示。
@@ -24,11 +24,11 @@ openScale-sync 將 openScale 的量測資料同步至外部服務。既有體重
 
 ## 血壓、血糖與尿酸開發狀態
 
-這些功能仍在開發。無體重紀錄的通用匯入基礎需要 openScale provider API v5 以上；Health Connect 的血壓、血糖同步尚未完成。尿酸沒有對應的一般 Health Connect 健康資料類型，先保留在 openScale。
+無體重紀錄的通用匯入需要 openScale provider API v5 以上。Health Connect 已支援血壓雙向同步與血糖匯出；血糖匯入目前不支援。尿酸沒有對應的一般 Health Connect 健康資料類型，先保留在 openScale。
 
 通用後端資料中，四個新內建生命徵象欄位保留 `builtin.` 前綴，避免與舊版同名自訂欄位混淆。既有體重欄位名稱不變。
 
-Health Connect 是裝置上的資料交換層，不等於 Google 雲端備份。Google Drive 加密備份規劃為第二階段，目前尚未實作。
+Health Connect 是裝置上的資料交換層，不等於 Google 雲端備份。Google Drive 備份只存取其隱藏的應用程式資料夾，並以 gzip 壓縮資料、依使用者、類別及年份分割檔案；仍需單獨授權。
 
 ## 隱私、問題與貢獻
 

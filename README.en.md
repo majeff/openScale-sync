@@ -13,14 +13,14 @@ computers, and disable it after testing.
 > Weight is synced in kilograms (kg). Body fat, muscle mass, and body water are all synced in percent (%). Conversions to other units must be handled by the receiving program.
 
 > [!NOTE]
-> Support for blood pressure, blood glucose and uric acid is under development. The generic
-> inbound transport can carry readings without weight only with openScale provider API v5 or
-> newer; Health Connect integration for these readings is not available yet.
-> In generic backend payloads, the four new built-in clinical keys retain the `builtin.`
-> prefix to distinguish them from legacy custom fields with the same name.
+> The generic inbound transport can carry readings without weight with openScale provider API v5
+> or newer. Health Connect supports two-way blood-pressure synchronization and blood-glucose
+> export; glucose import is not supported. Uric acid has no standard Health Connect record type
+> and remains local to openScale. In generic backend payloads, the four new built-in clinical keys
+> retain the `builtin.` prefix to distinguish them from legacy custom fields with the same name.
 
 # Summary :clipboard:
-* ***Seamless External Service Integration:*** Effortlessly synchronize data with Health Connect, Wger, Endurain, SparkyFitness, InfluxDB, generic Webhooks and MQTT (versions 3.1 and 5.0, including Home Assistant discovery).
+* ***Seamless External Service Integration:*** Synchronize with Health Connect, Wger, Endurain, SparkyFitness, InfluxDB, generic Webhooks, MQTT (versions 3.1 and 5.0, including Home Assistant discovery), and Google Drive's hidden app-data folder.
 * ***Real-time Synchronization:*** Automatically synchronize data upon insertion, editing, deletion, or clearing of measurements within openScale.
 * ***Two-way Synchronization:*** Measurements that other apps wrote to Health Connect, Wger or MQTT can be imported back into openScale, filling the gaps your scale did not record. Each service has its own direction setting: export only, import only, or both.
 * ***Optional Background Synchronization:*** Let the app reconcile everything every few hours, as a safety net for when the instant sync could not run.
@@ -32,7 +32,7 @@ computers, and disable it after testing.
 * ***Intuitive User Interface:*** Enjoy a user-friendly graphical interface for effortless navigation and control.
 
 # Privacy :lock:
-This app has no ads and requests no unnecessary permissions, see [privacy policy](https://github.com/oliexdev/openScale-sync/wiki/Privacy-Policy) for more details.
+This app has no ads and requests no unnecessary permissions, see [privacy policy](https://github.com/oliexdev/openScale-sync/wiki/Privacy-Policy) for more details. Health Connect is device-local data exchange, not cloud backup. Google Drive backup requires separate authorization, is restricted to the hidden app-data folder, uses gzip compression, and splits data by user, category and year.
 
 # Questions & Issues :thinking:
 
