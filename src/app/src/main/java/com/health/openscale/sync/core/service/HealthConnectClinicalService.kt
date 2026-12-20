@@ -63,6 +63,7 @@ private class PressureViewModel(prefs: SharedPreferences) : ViewModelInterface(p
 private class GlucoseViewModel(prefs: SharedPreferences) : ViewModelInterface(prefs) {
     override fun getName() = "Health Connect Blood Glucose"
     override fun getIcon() = R.drawable.ic_health_connect
+    override val defaultSyncDirection: SyncDirection get() = SyncDirection.EXPORT
 }
 
 internal abstract class HealthConnectClinicalService(
@@ -92,11 +93,11 @@ internal abstract class HealthConnectClinicalService(
     }
     private val readPermission = when (category) {
         ClinicalCategory.BLOOD_PRESSURE -> HealthPermission.getReadPermission(BloodPressureRecord::class)
-        ClinicalCategory.BLOOD_GLUCOSE -> null
+        ClinicalCategory.BLOOD_GLUCOSE -> HealthPermission.getReadPermission(BloodGlucoseRecord::class)
     }
 
     override fun viewModel(): ViewModelInterface = vm
-    override val supportsInbound: Boolean get() = readPermission != null
+    override val supportsInbound: Boolean get() = true
     override val exportsUnchangedImports: Boolean get() = false
     override val skipUnchangedUpdates: Boolean get() = true
     override fun canExportMeasurement(measurement: OpenScaleMeasurement) = true
@@ -117,7 +118,7 @@ internal abstract class HealthConnectClinicalService(
 
     internal fun requiredPermissions(): Set<String> = buildSet {
         if (exportEnabled()) add(writePermission)
-        if (importEnabled()) readPermission?.let { add(it) }
+        if (importEnabled()) add(readPermission)
     }
 
     private fun needsBackgroundPermission(): Boolean = importEnabled() && backgroundReadAvailable &&
@@ -210,15 +211,17 @@ internal abstract class HealthConnectClinicalService(
     override suspend fun readInbound(userId: Int, sinceMs: Long): List<InboundMeasurement> {
         val originSupport = requireFieldOrigins()
         if (originSupport is SyncResult.Failure) throw IllegalStateException(originSupport.message, originSupport.cause)
-        val read = readPermission ?: throw IllegalStateException("Clinical category does not support import")
-        val result = permission(read)
+        val result = permission(readPermission)
         if (result is SyncResult.Failure) {
             if (result.errorType == SyncResult.ErrorType.PERMISSION_DENIED) {
                 throw SecurityException(result.message, result.cause)
             }
             throw IllegalStateException(result.message, result.cause)
         }
-        return clinicalSync(checkNotNull(client)).readBloodPressure(context.packageName, sinceMs)
+        return when (category) {
+            ClinicalCategory.BLOOD_PRESSURE -> clinicalSync(checkNotNull(client)).readBloodPressure(context.packageName, sinceMs)
+            ClinicalCategory.BLOOD_GLUCOSE -> clinicalSync(checkNotNull(client)).readBloodGlucose(context.packageName, sinceMs)
+        }
     }
     override fun registerActivityResultLauncher(activity: ComponentActivity) {
         super.registerActivityResultLauncher(activity)
@@ -306,12 +309,18 @@ internal abstract class HealthConnectClinicalService(
                     onDismissRequest = { showDisclosure = false },
                     title = { Text(stringResource(R.string.disclosure_title)) },
                     text = {
-                        val disclosure = if (category == ClinicalCategory.BLOOD_GLUCOSE) {
-                            stringResource(R.string.clinical_glucose_disclosure)
-                        } else buildList {
-                            if (exportEnabled()) add(stringResource(R.string.clinical_pressure_disclosure_write))
+                        val disclosure = buildList {
+                            if (exportEnabled()) add(stringResource(
+                                if (category == ClinicalCategory.BLOOD_GLUCOSE)
+                                    R.string.clinical_glucose_disclosure_write
+                                else R.string.clinical_pressure_disclosure_write
+                            ))
                             if (importEnabled()) {
-                                add(stringResource(R.string.clinical_pressure_disclosure_read))
+                                add(stringResource(
+                                    if (category == ClinicalCategory.BLOOD_GLUCOSE)
+                                        R.string.clinical_glucose_disclosure_read
+                                    else R.string.clinical_pressure_disclosure_read
+                                ))
                                 if (historyReadAvailable) add(stringResource(R.string.disclosure_read_history))
                                 if (needsBackgroundPermission()) add(stringResource(R.string.clinical_pressure_disclosure_background))
                             }

@@ -235,16 +235,18 @@ class HealthConnectClinicalSyncTest {
     fun readsBloodGlucoseFromMmolPerLiterAsCanonicalMilligramsPerDeciliter() = runTest {
         client.readsRejected = false
         client.stored += BloodGlucoseRecord(
-            time, null, client.metadataFrom("other.app"), BloodGlucose.millimolesPerLiter(6.0)
+            time, null, client.metadataFrom("other.app"), BloodGlucose.millimolesPerLiter(6.0),
+            relationToMeal = BloodGlucoseRecord.RELATION_TO_MEAL_AFTER_MEAL
         )
 
         val reading = sync.readBloodGlucose("own.app", 0).single()
-        val value = OpenScaleMeasurementValue.parseList(reading.valuesJson).single()
+        val values = OpenScaleMeasurementValue.parseList(reading.valuesJson).associateBy { it.identity }
+        val value = values.getValue("builtin.blood_glucose")
 
         assertNull(reading.weightKg)
-        assertEquals("builtin.blood_glucose", value.identity)
         assertEquals("mg/dL", value.unit)
         assertEquals(BloodGlucose.millimolesPerLiter(6.0).inMilligramsPerDeciliter, value.value!!.toDouble(), 0.001)
+        assertEquals("after_meal", values.getValue("builtin.glucose_meal_context").text)
     }
 
     @Test

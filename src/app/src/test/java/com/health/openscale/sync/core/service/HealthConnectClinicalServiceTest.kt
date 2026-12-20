@@ -105,6 +105,12 @@ class HealthConnectClinicalServiceTest {
         pressure.viewModel().setSyncDirection(SyncDirection.IMPORT)
         assertEquals(setOf(HealthPermission.getReadPermission(BloodPressureRecord::class)), pressure.requiredPermissions())
         assertEquals(setOf(HealthPermission.getWritePermission(BloodGlucoseRecord::class)), glucose.requiredPermissions())
+        assertTrue(glucose.supportsInbound)
+        glucose.viewModel().setSyncDirection(SyncDirection.BOTH)
+        assertEquals(setOf(
+            HealthPermission.getReadPermission(BloodGlucoseRecord::class),
+            HealthPermission.getWritePermission(BloodGlucoseRecord::class)
+        ), glucose.requiredPermissions())
     }
 
     @Test

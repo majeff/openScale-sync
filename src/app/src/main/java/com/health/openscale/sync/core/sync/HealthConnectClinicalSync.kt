@@ -53,7 +53,7 @@ internal class HealthConnectClinicalSync(
             InboundMeasurement(
                 timeMs = record.time.toEpochMilli(),
                 weightKg = null,
-                valuesJson = clinicalJson(GLUCOSE to record.level.inMilligramsPerDeciliter, unit = GLUCOSE_UNIT)
+                valuesJson = glucoseJson(record.level.inMilligramsPerDeciliter, record.relationToMeal)
             )
         }
 
@@ -200,6 +200,21 @@ internal class HealthConnectClinicalSync(
                 put(JSONObject().put("identity", identity).put("unit", unit).put("value", value))
             }
         }.toString()
+
+    private fun glucoseJson(value: Double, relationToMeal: Int): String = JSONArray().apply {
+        put(JSONObject().put("identity", GLUCOSE).put("unit", GLUCOSE_UNIT).put("value", value))
+        glucoseMealContext(relationToMeal)?.let {
+            put(JSONObject().put("identity", GLUCOSE_MEAL_CONTEXT).put("unit", "").put("text", it))
+        }
+    }.toString()
+
+    private fun glucoseMealContext(relationToMeal: Int): String? = when (relationToMeal) {
+        BloodGlucoseRecord.RELATION_TO_MEAL_FASTING -> "fasting"
+        BloodGlucoseRecord.RELATION_TO_MEAL_BEFORE_MEAL -> "before_meal"
+        BloodGlucoseRecord.RELATION_TO_MEAL_AFTER_MEAL -> "after_meal"
+        BloodGlucoseRecord.RELATION_TO_MEAL_GENERAL -> "general"
+        else -> null
+    }
 
     companion object {
         private const val SYSTOLIC = "builtin.systolic_pressure"

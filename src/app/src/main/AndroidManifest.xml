@@ -22,6 +22,8 @@
         tools:ignore="HealthConnectPolicy" />
     <uses-permission android:name="android.permission.health.WRITE_BLOOD_GLUCOSE"
         tools:ignore="HealthConnectPolicy" />
+    <uses-permission android:name="android.permission.health.READ_BLOOD_GLUCOSE"
+        tools:ignore="HealthConnectPolicy" />
     <uses-permission android:name="android.permission.health.READ_BLOOD_PRESSURE"
         tools:ignore="HealthConnectPolicy" />
     <uses-permission android:name="android.permission.health.WRITE_BLOOD_PRESSURE"
