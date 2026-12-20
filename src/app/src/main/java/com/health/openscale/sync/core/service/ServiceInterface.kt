@@ -628,10 +628,17 @@ abstract class ServiceInterface (
         // Post-reconcile snapshot hook (push backends refresh a retained per-user history). A forced
         // (manual) run refreshes every present user; otherwise only users that actually changed —
         // so the periodic worker doesn't rewrite unchanged snapshots every run. Best-effort.
-        val snapshotUsers = if (force) current.mapTo(HashSet()) { it.userId } else changedUsers
+        val snapshotUsers = if (force || reconcileAllSnapshotUsers) current.mapTo(HashSet()) { it.userId } else changedUsers
         if (snapshotUsers.isNotEmpty()) {
-            runCatching { onReconciled(current.filter { !isCategoryAbsent(it) && canExportMeasurement(it) && !isImported(it) }, snapshotUsers) }
-                .onFailure { Timber.w(it, "onReconciled hook failed") }
+            val postResult = try {
+                onReconciled(current.filter { !isCategoryAbsent(it) && canExportMeasurement(it) && !isImported(it) }, snapshotUsers)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Timber.w(e, "onReconciled hook failed")
+                postReconcileFailure(e)
+            }
+            if (postResult is SyncResult.Failure) failure = postResult
         }
 
         return failure ?: SyncResult.Success(
@@ -647,7 +654,14 @@ abstract class ServiceInterface (
      * changed (or all present users when forced). Push backends override this to (re)publish a
      * retained full-history snapshot per user. Best-effort: a thrown error is logged, not propagated.
      */
-    protected open suspend fun onReconciled(current: List<OpenScaleMeasurement>, changedUserIds: Set<Int>) {}
+    protected open val reconcileAllSnapshotUsers: Boolean get() = false
+
+    protected open suspend fun onReconciled(
+        current: List<OpenScaleMeasurement>,
+        changedUserIds: Set<Int>
+    ): SyncResult<Unit> = SyncResult.Success(Unit)
+
+    protected open fun postReconcileFailure(error: Exception): SyncResult<Unit> = SyncResult.Success(Unit)
 
     // --- Inbound origin (issue #51) -------------------------------------------------------
     // Per-backend fingerprint of each measurement runInbound took FROM this backend, keyed

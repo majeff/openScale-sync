@@ -19,6 +19,7 @@ object BackendRegistry {
         WgerService(context, prefs),
         EndurainService(context, prefs),
         SparkyFitnessService(context, prefs),
+        GoogleDriveService(context, prefs),
         InfluxDbService(context, prefs),
         WebhookService(context, prefs)
     )

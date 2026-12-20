@@ -210,10 +210,10 @@ class MQTTService(
     // Post-reconcile: (re)publish the retained per-user history snapshot for the users whose data
     // changed (or all of them on a forced/manual full sync). Best-effort — failures are swallowed by
     // reconcile's runCatching; the next sync refreshes the snapshot.
-    override suspend fun onReconciled(current: List<OpenScaleMeasurement>, changedUserIds: Set<Int>) {
-        if (changedUserIds.isEmpty()) return
+    override suspend fun onReconciled(current: List<OpenScaleMeasurement>, changedUserIds: Set<Int>): SyncResult<Unit> {
+        if (changedUserIds.isEmpty()) return SyncResult.Success(Unit)
         val byUser = current.groupBy { it.userId }
-        ensureConnectedAndExecute("history") { syncHandler ->
+        return ensureConnectedAndExecute("history") { syncHandler ->
             changedUserIds.forEach { userId ->
                 syncHandler.publishHistory(userId, byUser[userId] ?: emptyList())
             }

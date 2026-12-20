@@ -1395,6 +1395,18 @@ class ServiceInterfaceTest {
     }
 
     @Test
+    fun onReconciled_alwaysSnapshotBackendFiresOnNoOpReconcile() = runTest {
+        val state = listOf(m(1, 1000, user = 1), m(2, 2000, user = 2))
+        backend.reconcile(state)
+        backend.reconciledCalls.clear()
+        backend.alwaysReconcileSnapshots = true
+
+        backend.reconcile(state)
+
+        assertEquals(setOf(1, 2), backend.reconciledCalls.single().first)
+    }
+
+    @Test
     fun onReconciled_force_firesForAllUsers_evenWhenUnchanged() = runTest {
         val state = listOf(m(1, 1000, user = 1), m(2, 2000, user = 2))
         backend.reconcile(state)
