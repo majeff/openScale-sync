@@ -36,7 +36,7 @@ internal class HealthConnectClinicalSync(
     private val versionPreferences: SharedPreferences
 ) {
     suspend fun readBloodPressure(ownPackage: String, sinceMs: Long): List<InboundMeasurement> =
-        readForeign(BloodPressureRecord::class, ownPackage, sinceMs) { record ->
+        collapseDuplicateTimes(readForeign(BloodPressureRecord::class, ownPackage, sinceMs) { record ->
             InboundMeasurement(
                 timeMs = record.time.toEpochMilli(),
                 weightKg = null,
@@ -46,15 +46,33 @@ internal class HealthConnectClinicalSync(
                     unit = PRESSURE_UNIT
                 )
             )
-        }
+        })
 
     suspend fun readBloodGlucose(ownPackage: String, sinceMs: Long): List<InboundMeasurement> =
-        readForeign(BloodGlucoseRecord::class, ownPackage, sinceMs) { record ->
+        collapseDuplicateTimes(readForeign(BloodGlucoseRecord::class, ownPackage, sinceMs) { record ->
             InboundMeasurement(
                 timeMs = record.time.toEpochMilli(),
                 weightKg = null,
                 valuesJson = glucoseJson(record.level.inMilligramsPerDeciliter, record.relationToMeal)
             )
+        })
+
+    /** 同一毫秒只匯入一筆；衝突欄位保留 Health Connect 讀取順序中的第一筆。 */
+    private fun collapseDuplicateTimes(readings: List<InboundMeasurement>): List<InboundMeasurement> =
+        readings.groupBy { it.timeMs }.map { (_, duplicates) ->
+            val merged = JSONArray()
+            val identities = HashSet<String>()
+            duplicates.forEach { reading ->
+                reading.valuesJson?.let { payload ->
+                    val values = JSONArray(payload)
+                    for (index in 0 until values.length()) {
+                        val value = values.getJSONObject(index)
+                        val identity = value.getString("identity")
+                        if (identities.add(identity)) merged.put(value)
+                    }
+                }
+            }
+            duplicates.first().copy(valuesJson = merged.toString())
         }
 
     private suspend fun <T : Record> readForeign(

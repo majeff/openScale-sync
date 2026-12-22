@@ -20,7 +20,9 @@
     <string name="service_connection_successful">✓ 連線成功</string>
     <string name="sync_retry_notification_title">openScale sync</string>
     <plurals name="sync_retry_notification_text"><item quantity="other">尚有 %1$d 筆量測等待同步，將自動重試</item></plurals>
-    <string name="dashboard_services_header">服務</string>
+    <string name="dashboard_services_header">服務（上方優先同步）</string>
+    <string name="sync_order_move_up">將服務上移</string>
+    <string name="sync_order_move_down">將服務下移</string>
     <string name="dashboard_sync_all_button">同步所有服務</string>
     <string name="dashboard_status_all_synced">全部已同步</string>
     <plurals name="dashboard_status_pending"><item quantity="other">尚有 %1$d 筆量測等待同步</item></plurals>

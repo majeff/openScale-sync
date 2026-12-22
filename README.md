@@ -16,7 +16,8 @@ openScale-sync 將 openScale 的量測資料同步至外部服務。既有體重
 既有功能包括：
 
 - 支援 Health Connect、Wger、Endurain、SparkyFitness、InfluxDB、Webhook、MQTT 3.1／5.0 與 Google Drive（隱藏應用程式資料夾備份），MQTT 包含 Home Assistant 自動探索。
-- 即時同步新增、修改、刪除及清除操作。
+- 即時同步新增、修改、刪除及清除操作；可在總覽調整服務順序，排列較上方的服務會先同步。
+- Health Connect 匯入會將完全相同時間的重複紀錄合併成單筆，避免 openScale 產生重複量測。
 - 從 Health Connect、Wger 或 MQTT 匯入資料；可依服務選擇匯入、匯出或雙向同步。
 - 可選背景同步、手動完整同步、失敗重試與待同步紀錄顯示。
 - MQTT、InfluxDB、Webhook 支援多使用者；其他服務同步所選使用者。

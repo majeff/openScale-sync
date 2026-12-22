@@ -21,7 +21,8 @@ computers, and disable it after testing.
 
 # Summary :clipboard:
 * ***Seamless External Service Integration:*** Synchronize with Health Connect, Wger, Endurain, SparkyFitness, InfluxDB, generic Webhooks, MQTT (versions 3.1 and 5.0, including Home Assistant discovery), and Google Drive's hidden app-data folder.
-* ***Real-time Synchronization:*** Automatically synchronize data upon insertion, editing, deletion, or clearing of measurements within openScale.
+* ***Ordered Real-time Synchronization:*** Automatically synchronize inserts, edits, deletes and clears. Services can be reordered on the overview; services higher in the list synchronize first.
+* ***Health Connect Deduplication:*** Foreign records with exactly the same timestamp are collapsed into one inbound openScale measurement.
 * ***Two-way Synchronization:*** Measurements that other apps wrote to Health Connect, Wger or MQTT can be imported back into openScale, filling the gaps your scale did not record. Each service has its own direction setting: export only, import only, or both.
 * ***Optional Background Synchronization:*** Let the app reconcile everything every few hours, as a safety net for when the instant sync could not run.
 * ***On-Demand Full Synchronization:*** Initiate a complete data synchronization manually whenever needed.

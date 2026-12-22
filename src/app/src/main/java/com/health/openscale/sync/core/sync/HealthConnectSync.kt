@@ -308,16 +308,29 @@ class HealthConnectSync(private var healthConnectClient: HealthConnectClient) : 
         val boneAt = near(bonesKg)
         val leanAt = near(leansKg)
 
-        return weights.map { (t, kg) ->
-            InboundReading(
-                timeMs = t,
-                weightKg = kg,
-                fatPct = fatAt[t],
-                waterPct = waterAt[t]?.let { if (kg > 0f) it / kg * 100f else null },
-                boneKg = boneAt[t],
-                leanKg = leanAt[t]
-            )
-        }
+        return weights
+            .map { (t, kg) ->
+                InboundReading(
+                    timeMs = t,
+                    weightKg = kg,
+                    fatPct = fatAt[t],
+                    waterPct = waterAt[t]?.let { if (kg > 0f) it / kg * 100f else null },
+                    boneKg = boneAt[t],
+                    leanKg = leanAt[t]
+                )
+            }
+            .groupBy { it.timeMs }
+            .map { (_, readings) ->
+                // 同一時間可能由不同 Health Connect 寫入者重複提供；只匯入一筆，
+                // 欄位互補時補齊，值衝突時保留讀取順序的第一筆。
+                val first = readings.first()
+                first.copy(
+                    fatPct = readings.firstNotNullOfOrNull { it.fatPct },
+                    waterPct = readings.firstNotNullOfOrNull { it.waterPct },
+                    boneKg = readings.firstNotNullOfOrNull { it.boneKg },
+                    leanKg = readings.firstNotNullOfOrNull { it.leanKg }
+                )
+            }
     }
 
     private fun buildMetadata(measurement: OpenScaleMeasurement, type: String): Metadata {

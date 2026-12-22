@@ -28,7 +28,9 @@
     </plurals>
 
 
-    <string name="dashboard_services_header">Services</string>
+    <string name="dashboard_services_header">Services (top syncs first)</string>
+    <string name="sync_order_move_up">Move service up</string>
+    <string name="sync_order_move_down">Move service down</string>
     <string name="dashboard_sync_all_button">Sync all services</string>
     <string name="dashboard_status_all_synced">Everything in sync</string>
     <plurals name="dashboard_status_pending">

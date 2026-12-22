@@ -228,6 +228,22 @@ class HealthConnectSyncTest {
     }
 
     @Test
+    fun inbound_collapsesDuplicateWeightsAtTheSameTime() = runTest {
+        client.readsRejected = false
+        val time = Instant.parse("2026-10-01T09:00:00Z")
+        client.stored += listOf(
+            WeightRecord(time, null, Mass.kilograms(80.0), client.metadataFrom("first.app")),
+            WeightRecord(time, null, Mass.kilograms(81.0), client.metadataFrom("second.app"))
+        )
+
+        val readings = sync.readInboundReadings("own.app", 0L)
+
+        assertEquals(1, readings.size)
+        assertEquals(time.toEpochMilli(), readings.single().timeMs)
+        assertEquals(80f, readings.single().weightKg)
+    }
+
+    @Test
     fun inbound_respectsAnExplicitRequestedStartTime() = runTest {
         val since = Instant.parse("2024-10-01T00:00:00Z")
         val recent = Instant.parse("2026-10-01T09:00:00Z")

@@ -341,6 +341,29 @@ class HealthConnectClinicalServiceTest {
     }
 
     @Test
+    fun pressureImportCollapsesDuplicateHealthConnectTimes() = runTest {
+        pressure.viewModel().setSyncDirection(SyncDirection.IMPORT)
+        client.readsRejected = false
+        client.grantedPermissions = setOf(HealthPermission.getReadPermission(BloodPressureRecord::class))
+        client.stored += listOf(
+            BloodPressureRecord(
+                time, null, client.metadataFrom("first.app"),
+                Pressure.millimetersOfMercury(120.0), Pressure.millimetersOfMercury(80.0)
+            ),
+            BloodPressureRecord(
+                time, null, client.metadataFrom("second.app"),
+                Pressure.millimetersOfMercury(130.0), Pressure.millimetersOfMercury(90.0)
+            )
+        )
+
+        assertTrue(pressure.runInbound(1) is SyncResult.Success)
+        assertEquals(1, provider.inboundWrites.size)
+        val saved = provider.measurements.values.single()
+        assertEquals(120f, saved.values.single { it.identity == "builtin.systolic_pressure" }.value)
+        assertEquals(80f, saved.values.single { it.identity == "builtin.diastolic_pressure" }.value)
+    }
+
+    @Test
     fun pressureImportDoesNotEchoWhenUnrelatedWeightChanges() = runTest {
         client.readsRejected = false
         client.grantedPermissions = setOf(
