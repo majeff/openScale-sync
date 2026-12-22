@@ -1,84 +1,52 @@
-# ![openScale sync logo](https://github.com/oliexdev/openScale/blob/master/docs/sync/openscale_sync.png) openScale sync
+# openScale-sync（個人 fork）
 
-Synchronize your openScale measurements with external services
+繁體中文（主要維護版本）｜[English](README.en.md)
 
-<a href="https://play.google.com/store/apps/details?id=com.health.openscale.sync.oss" target="_blank">
-<img src="https://play.google.com/intl/en_us/badges/images/generic/en-play-badge.png" alt="Get it on Google Play" height="80"/></a>
-<a href="https://f-droid.org/repository/browse/?fdid=com.health.openscale.sync" target="_blank">
-<img src="https://f-droid.org/badge/get-it-on.png" alt="Get it on F-Droid" height="80"/></a>
-
-> [!NOTE]
-> For the latest development state, install the latest [openScale-sync dev](https://github.com/oliexdev/openScale-sync/releases/tag/dev-build) build from the [GitHub release page](https://github.com/oliexdev/openScale-sync/releases).
-> Please be aware that the development version, may contain bugs, and will not receive automatic updates.
+本專案 fork 自 [oliexdev/openScale-sync](https://github.com/oliexdev/openScale-sync)，感謝上游開發者與貢獻者。本 fork 的功能、發行版本及問題回報與上游分開。
 
 > [!IMPORTANT]
-> Weight is synced in kilograms (kg). Body fat, muscle mass, and body water are all synced in percent (%). Conversions to other units must be handled by the receiving program.
+> 本 fork 規劃只提供 Android **debug APK**，不會上架 Google Play 或 Apple App Store。上游的商店版本與發行檔不是本 fork 的版本。
+>
+> Debug 版套件名稱為 `com.health.openscale.sync.debug`，與上游正式版分開安裝，**不會自動共用設定**。只在可信任的電腦啟用 USB 偵錯，測試後請關閉；請先備份 openScale 量測資料。
 
-# Summary :clipboard:
-* ***Seamless External Service Integration:*** Effortlessly synchronize data with Health Connect, Wger, Endurain, SparkyFitness, InfluxDB, generic Webhooks and MQTT (versions 3.1 and 5.0, including Home Assistant discovery).
-* ***Real-time Synchronization:*** Automatically synchronize data upon insertion, editing, deletion, or clearing of measurements within openScale.
-* ***Two-way Synchronization:*** Measurements that other apps wrote to Health Connect, Wger or MQTT can be imported back into openScale, filling the gaps your scale did not record. Each service has its own direction setting: export only, import only, or both.
-* ***Optional Background Synchronization:*** Let the app reconcile everything every few hours, as a safety net for when the instant sync could not run.
-* ***On-Demand Full Synchronization:*** Initiate a complete data synchronization manually whenever needed.
-* ***Automatic Retry:*** A sync that could not be delivered is retried on its own with the current data, and any measurement still waiting is shown to you.
-* ***Multi-User Aware:*** MQTT, InfluxDB and Webhook keep every openScale user separate; Health Connect, Wger, Endurain and SparkyFitness sync the user you select.
-* ***Configurable Service Activation:*** Easily enable or disable individual external services to tailor your synchronization preferences.
-* ***Intelligent Foreground Service:*** Utilizes a foreground service that activates only when required, minimizing battery consumption.
-* ***Intuitive User Interface:*** Enjoy a user-friendly graphical interface for effortless navigation and control.
-  
-# Privacy :lock:
-This app has no ads and requests no unnecessary permissions, see [privacy policy](https://github.com/oliexdev/openScale-sync/wiki/Privacy-Policy) for more details.
+## 簡介
 
-# Questions & Issues :thinking:
+openScale-sync 將 openScale 的量測資料同步至外部服務。既有體重單位為 kg；體脂、肌肉及體水分以百分比同步，其他單位轉換由接收端處理。
 
-Before asking, please first read the [openScale sync wiki](https://github.com/oliexdev/openScale-sync/wiki) and try to [find an answer](https://github.com/oliexdev/openScale-sync/issues) in existing issues. If you still haven't found an answer, please create a [new issue](https://github.com/oliexdev/openScale-sync/issues/new/choose) on GitHub.
+既有功能包括：
 
-# Donations :heart:
+- 支援 Health Connect、Wger、Endurain、SparkyFitness、InfluxDB、Webhook、MQTT 3.1／5.0 與資料夾備份（Android 系統目錄選取器），MQTT 包含 Home Assistant 自動探索。
+- 即時同步新增、修改、刪除及清除操作；可在總覽調整服務順序，排列較上方的服務會先同步。
+- Health Connect 匯入會將完全相同時間的重複紀錄合併成單筆，避免 openScale 產生重複量測。
+- 資料夾備份使用格式 v2，每位使用者每年最多產生 body／vitals／activity／sleep 四個 gzip 檔；內容未變時不覆寫，只有資料實際異動才更新歷史檔。
+- 從 Health Connect、Wger 或 MQTT 匯入資料；可依服務選擇匯入、匯出或雙向同步。
+- 可選背景同步、手動完整同步、失敗重試與待同步紀錄顯示。
+- MQTT、InfluxDB、Webhook 支援多使用者；其他服務同步所選使用者。
+- 可個別啟用服務，並視需要啟動前景服務。
 
-If you would like to support this project's further development, the creator of this project or the continuous maintenance of this project, feel free to donate via [![PayPal Donation](https://img.shields.io/badge/PayPal-00457C?style=for-the-badge&logo=paypal&logoColor=white)](https://www.paypal.com/cgi-bin/webscr?cmd=_s-xclick&hosted_button_id=H5KSTQA6TKTE4&source=url) or become a [![GitHub Sponsor](https://img.shields.io/badge/sponsor-30363D?style=for-the-badge&logo=GitHub-Sponsors&logoColor=#white)](https://github.com/sponsors/oliexdev). Your donation is highly appreciated. Thank you!
+## 血壓、血糖與尿酸開發狀態
 
-# Contributing :+1:
+無體重紀錄的通用匯入需要 openScale provider API v5 以上。Health Connect 已支援血壓雙向同步與血糖匯出；血糖匯入目前不支援。尿酸沒有對應的一般 Health Connect 健康資料類型，先保留在 openScale。
 
-If you found a bug, have an idea how to improve the openScale sync app or have a question, please create new issue or comment existing one. If you would like to contribute code, fork the repository and send a pull request.
+通用後端資料中，四個新內建生命徵象欄位保留 `builtin.` 前綴，避免與舊版同名自訂欄位混淆。既有體重欄位名稱不變。
 
-# Screenshots :eyes:
+Health Connect 是裝置上的資料交換層，不等於雲端備份。資料夾備份由 Android 系統目錄選取器授權，只能讀寫使用者選取的資料夾；該位置可為本機儲存空間或已安裝雲端 App 提供的 provider。備份以 gzip 壓縮，並依使用者、類別及年份分割檔案，不需要 Google OAuth。
 
-<table>
-  <tr>
-    <th>
-        <a href="fastlane/metadata/android/en-US/images/phoneScreenshots/1_en-GB.png" target="_blank">
-        <img src='fastlane/metadata/android/en-US/images/phoneScreenshots/1_en-GB.png' width='200px' alt='image missing' /> </a>
-    </th>
-    <th>
-        <a href="fastlane/metadata/android/en-US/images/phoneScreenshots/2_en-GB.png" target="_blank">
-        <img src='fastlane/metadata/android/en-US/images/phoneScreenshots/2_en-GB.png' width='200px' alt='image missing' /> </a>
-    </th>
-    <th>
-        <a href="fastlane/metadata/android/en-US/images/phoneScreenshots/3_en-GB.png" target="_blank">
-        <img src='fastlane/metadata/android/en-US/images/phoneScreenshots/3_en-GB.png' width='200px' alt='image missing' /> </a>
-    </th>
-    <th>
-        <a href="fastlane/metadata/android/en-US/images/phoneScreenshots/4_en-GB.png" target="_blank">
-        <img src='fastlane/metadata/android/en-US/images/phoneScreenshots/4_en-GB.png' width='200px' alt='image missing' /> </a>
-    </th>
-  </tr>
-</table>
+## 隱私、問題與貢獻
 
-# License :page_facing_up:
+應用程式沒有廣告。一般資訊可參閱上游 [隱私權政策](https://github.com/oliexdev/openScale-sync/wiki/Privacy-Policy)與 [Wiki](https://github.com/oliexdev/openScale-sync/wiki)。本 fork 特有的問題請回報給本 fork 維護者，不要直接向上游回報。
 
-openScale sync is licensed under the GPL v3, see LICENSE file for full notice.
+若希望支持上游開發者，可使用上游 [PayPal 贊助頁面](https://www.paypal.com/cgi-bin/webscr?cmd=_s-xclick&hosted_button_id=H5KSTQA6TKTE4&source=url)或 [GitHub Sponsors](https://github.com/sponsors/oliexdev)。
 
-    Copyright (C) 2025  olie.xdev <olie.xdev@googlemail.com>
-    
-    This program is free software: you can redistribute it and/or modify
-    it under the terms of the GNU General Public License as published by
-    the Free Software Foundation, either version 3 of the License, or
-    (at your option) any later version.
+## 畫面截圖
 
-    This program is distributed in the hope that it will be useful,
-    but WITHOUT ANY WARRANTY; without even the implied warranty of
-    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-    GNU General Public License for more details.
+以下為專案現有截圖，新功能的畫面可能不同：
 
-    You should have received a copy of the GNU General Public License
-    along with this program.  If not, see <http://www.gnu.org/licenses/>
+![服務總覽](fastlane/metadata/android/en-US/images/phoneScreenshots/1_en-GB.png)
+![服務設定](fastlane/metadata/android/en-US/images/phoneScreenshots/2_en-GB.png)
+![同步設定](fastlane/metadata/android/en-US/images/phoneScreenshots/3_en-GB.png)
+![其他設定](fastlane/metadata/android/en-US/images/phoneScreenshots/4_en-GB.png)
+
+## 授權
+
+本專案依 GNU GPL v3 授權，完整條款與上游版權聲明請參閱 [LICENSE](LICENSE) 和 [英文文件](README.en.md)。

@@ -18,7 +18,12 @@
 package com.health.openscale.sync.core.datatypes
 
 import androidx.annotation.Keep
+import com.google.gson.Strictness
+import com.google.gson.stream.JsonReader
+import com.google.gson.stream.JsonToken
 import org.json.JSONArray
+import java.io.IOException
+import java.io.StringReader
 import java.util.Date
 
 /**
@@ -41,18 +46,28 @@ data class OpenScaleMeasurementValue(
     val value: Float? = null,
     val text: String? = null
 ) {
+    @Transient
+    var source: String? = null
+
     /**
      * Stable backend field/key (InfluxDB fields, MQTT history columns, webhook keys):
      * strip the namespace, dots to underscores, lower-case — `builtin.weight` → `weight`,
      * `ble.ecw` → `ecw`, `user.schritte` → `schritte`. One rule for every type, stable
-     * across installations; openScale guarantees the derived names cannot collide.
+     * across installations. New clinical built-ins retain their namespace because older
+     * openScale installations may already have a user type with the same column key.
      */
-    fun backendKey(): String = identity.substringAfter('.').replace('.', '_').lowercase()
+    fun backendKey(): String = if (identity in CLINICAL_IDENTITIES) identity
+        else identity.substringAfter('.').replace('.', '_').lowercase()
 
     /** True when this value is the given predefined quantity, e.g. isBuiltin("BODY_FAT"). */
     fun isBuiltin(builtinKey: String): Boolean = identity == "builtin." + builtinKey.lowercase()
 
     companion object {
+        private val CLINICAL_IDENTITIES = setOf(
+            "builtin.systolic_pressure", "builtin.diastolic_pressure",
+            "builtin.blood_glucose", "builtin.uric_acid", "builtin.glucose_meal_context"
+        )
+
         /** Parses openScale's generic, self-describing value JSON (the "values"/"values_json"
          *  payload). Entries without an `identity` (pre-v3 peers) are skipped — the
          *  MIN_API_VERSION gate makes such payloads a misconfiguration, not a supported input. */
@@ -71,9 +86,74 @@ data class OpenScaleMeasurementValue(
                         isDerived = o.optBoolean("isDerived", false),
                         value = if (o.has("value")) o.getDouble("value").toFloat() else null,
                         text = if (o.has("text")) o.optString("text") else null
-                    )
+                    ).apply { source = o.optString("source").takeIf { it.isNotBlank() } }
                 }
             }.getOrElse { emptyList() }
+        }
+
+        fun parseRequiredList(json: String?): List<OpenScaleMeasurementValue> {
+            require(!json.isNullOrBlank()) { "Measurement values are missing" }
+            try {
+                JsonReader(StringReader(json)).use { reader ->
+                    reader.strictness = Strictness.STRICT
+                    val identities = HashSet<String>()
+                    val values = ArrayList<OpenScaleMeasurementValue>()
+                    reader.beginArray()
+                    while (reader.hasNext()) {
+                        var identity: String? = null
+                        var name = ""
+                        var unit = ""
+                        var derived = false
+                        var number: Float? = null
+                        var text: String? = null
+                        var source: String? = null
+                        val fields = HashSet<String>()
+                        reader.beginObject()
+                        while (reader.hasNext()) {
+                            val field = reader.nextName()
+                            require(fields.add(field)) { "Duplicate measurement field: $field" }
+                            when (field) {
+                                "identity", "name", "unit", "text", "source" -> {
+                                    require(reader.peek() == JsonToken.STRING) { "Invalid measurement field: $field" }
+                                    val value = reader.nextString()
+                                    when (field) {
+                                        "identity" -> identity = value
+                                        "name" -> name = value
+                                        "unit" -> unit = value
+                                        "text" -> text = value
+                                        "source" -> source = value
+                                    }
+                                }
+                                "isDerived" -> {
+                                    require(reader.peek() == JsonToken.BOOLEAN) { "Invalid measurement flag" }
+                                    derived = reader.nextBoolean()
+                                }
+                                "value" -> {
+                                    require(reader.peek() == JsonToken.NUMBER) { "Invalid measurement number" }
+                                    val value = reader.nextDouble()
+                                    require(value.isFinite() && value.toFloat().isFinite()) { "Non-finite measurement number" }
+                                    number = value.toFloat()
+                                }
+                                else -> reader.skipValue()
+                            }
+                        }
+                        reader.endObject()
+                        require(!identity.isNullOrBlank() && identities.add(identity)) {
+                            "Missing or duplicate measurement identity"
+                        }
+                        values.add(OpenScaleMeasurementValue(identity, name, unit, derived, number, text).apply {
+                            this.source = source
+                        })
+                    }
+                    reader.endArray()
+                    require(reader.peek() == JsonToken.END_DOCUMENT) { "Trailing measurement data" }
+                    return values
+                }
+            } catch (e: IOException) {
+                throw IllegalArgumentException("Invalid measurement values", e)
+            } catch (e: IllegalStateException) {
+                throw IllegalArgumentException("Invalid measurement values", e)
+            }
         }
     }
 }
@@ -102,8 +182,7 @@ data class OpenScaleMeasurement(
     @Transient val source: String? = null
 ) {
 
-    /** [fromValues] defaults a missing `builtin.weight` to `0f`, and every backend anchors its
-     *  payload on the weight — so a row without one is skipped, not exported as a phantom zero. */
+    /** [fromValues] defaults a missing `builtin.weight` to `0f`; this sentinel is not a measurement. */
     fun hasValidWeight(): Boolean = weight.isFinite() && weight > 0f
 
     companion object {
@@ -112,7 +191,7 @@ data class OpenScaleMeasurement(
          * water/muscle fields: weight in kg (WEIGHT, canonical); fat/water/muscle as % (taken
          * directly when the value's unit is "%", otherwise converted from kg using the weight).
          * A missing optional value stays null, so no backend can pass it on as a measured 0; a
-         * missing weight is 0, and such a measurement is skipped (see [hasValidWeight]).
+         * missing weight is 0. Only backends explicitly supporting weightless data may export it.
          */
         fun fromValues(
             id: Int, userId: Int, date: Date, username: String,

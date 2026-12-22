@@ -148,23 +148,14 @@ class HealthConnectSync(private var healthConnectClient: HealthConnectClient) : 
     }
 
     /**
-     * Delete the one measurement taken at [date] — meaning the records we wrote at exactly that
-     * instant, which is where [buildRecords] puts them. The window around it only absorbs rounding;
-     * openScale cannot hold two measurements of one user a second apart.
-     *
-     * It deliberately does not span the calendar day, as it used to: that wiped every measurement we
-     * had written that day, so deleting the morning weigh-in took the evening one with it, and the
-     * move branch (delete at the old time, insert at the new) did the same to a same-day neighbour.
-     *
-     * Deleting by clientRecordId would be exact, but Health Connect fails the call for a
-     * non-existing identifier, and the optional records (lean mass, bone mass, BMR) are only written
-     * when openScale has that value — a missing one would turn into a failed delete.
+     * 只刪除本程式在指定毫秒寫入的紀錄，避免誤刪同一秒內的其他量測。
+     * 選填的資料類型不一定存在，因此不能直接以全部 clientRecordId 刪除。
      */
     suspend fun delete(date: Date) : SyncResult<Unit> = deleteRange(measurementWindow(date))
 
     private fun measurementWindow(date: Date): TimeRangeFilter {
         val instant = date.toInstant()
-        return TimeRangeFilter.between(instant.minusSeconds(1), instant.plusSeconds(1))
+        return TimeRangeFilter.between(instant, instant.plusMillis(1))
     }
 
     suspend fun clear() : SyncResult<Unit> {
@@ -317,16 +308,29 @@ class HealthConnectSync(private var healthConnectClient: HealthConnectClient) : 
         val boneAt = near(bonesKg)
         val leanAt = near(leansKg)
 
-        return weights.map { (t, kg) ->
-            InboundReading(
-                timeMs = t,
-                weightKg = kg,
-                fatPct = fatAt[t],
-                waterPct = waterAt[t]?.let { if (kg > 0f) it / kg * 100f else null },
-                boneKg = boneAt[t],
-                leanKg = leanAt[t]
-            )
-        }
+        return weights
+            .map { (t, kg) ->
+                InboundReading(
+                    timeMs = t,
+                    weightKg = kg,
+                    fatPct = fatAt[t],
+                    waterPct = waterAt[t]?.let { if (kg > 0f) it / kg * 100f else null },
+                    boneKg = boneAt[t],
+                    leanKg = leanAt[t]
+                )
+            }
+            .groupBy { it.timeMs }
+            .map { (_, readings) ->
+                // 同一時間可能由不同 Health Connect 寫入者重複提供；只匯入一筆，
+                // 欄位互補時補齊，值衝突時保留讀取順序的第一筆。
+                val first = readings.first()
+                first.copy(
+                    fatPct = readings.firstNotNullOfOrNull { it.fatPct },
+                    waterPct = readings.firstNotNullOfOrNull { it.waterPct },
+                    boneKg = readings.firstNotNullOfOrNull { it.boneKg },
+                    leanKg = readings.firstNotNullOfOrNull { it.leanKg }
+                )
+            }
     }
 
     private fun buildMetadata(measurement: OpenScaleMeasurement, type: String): Metadata {

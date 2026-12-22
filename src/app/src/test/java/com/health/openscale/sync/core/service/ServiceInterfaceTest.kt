@@ -22,7 +22,14 @@ import android.content.Context
 import android.content.SharedPreferences
 import com.health.openscale.sync.core.datatypes.OpenScaleMeasurement
 import com.health.openscale.sync.core.datatypes.OpenScaleMeasurementValue
+import com.health.openscale.sync.core.datatypes.OpenScaleUser
 import com.health.openscale.sync.core.model.SyncDirection
+import com.health.openscale.sync.core.provider.CapturingMeasurementProvider
+import com.health.openscale.sync.core.provider.OpenScaleDataProvider
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -32,8 +39,10 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Robolectric
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowContentResolver
 import java.util.Date
 
 /**
@@ -78,8 +87,369 @@ class ServiceInterfaceTest {
     private fun mNoWeight(id: Int, timeMs: Long, user: Int = 1) =
         OpenScaleMeasurement.fromValues(
             id, user, Date(timeMs), "",
-            listOf(OpenScaleMeasurementValue("builtin.waist", "Waist", "cm", false, 85f))
+            listOf(OpenScaleMeasurementValue("builtin.blood_glucose", "Blood glucose", "mg/dL", false, 100f))
         )
+
+    private fun mPressure(id: Int, timeMs: Long) =
+        OpenScaleMeasurement.fromValues(
+            id, 1, Date(timeMs), "",
+            listOf(
+                OpenScaleMeasurementValue("builtin.systolic_pressure", "Systolic", "mm[Hg]", false, 120f),
+                OpenScaleMeasurementValue("builtin.diastolic_pressure", "Diastolic", "mm[Hg]", false, 80f),
+            )
+        )
+
+    private fun mGlucose(id: Int, timeMs: Long, glucose: Float? = 100f) =
+        OpenScaleMeasurement.fromValues(
+            id, 1, Date(timeMs), "",
+            listOf(
+                OpenScaleMeasurementValue("builtin.weight", "Weight", "kg", false, 80f),
+                OpenScaleMeasurementValue("builtin.blood_glucose", "Glucose", "mg/dL", false, glucose)
+            )
+        )
+
+    private fun FakeBackend.useGlucoseCategory() {
+        categoryAbsent = { measurement -> measurement.values.none { it.isBuiltin("BLOOD_GLUCOSE") } }
+    }
+
+    @Test
+    fun categoryAbsenceDeletesOnlyPreviouslyExportedCategoryInBothPaths() = runTest {
+        backend.useGlucoseCategory()
+        openScale.providerApiVersion = 6
+        backend.submit(backend.pendingOp("insert", mGlucose(7, 1000)))
+        backend.submit(backend.pendingOp("insert", mGlucose(8, 2000)))
+        openScale.put(m(7, 1000), m(8, 2000), m(9, 3000))
+        backend.wire.clear()
+
+        assertTrue(backend.submit(backend.pendingOp("update", m(7, 1000))) is SyncResult.Success)
+        val result = backend.reconcile(listOf(m(7, 1000), m(8, 2000), m(9, 3000)))
+
+        assertEquals(listOf("delete@1000/u1", "delete@2000/u1"), backend.wire)
+        assertEquals(listOf(7, 8), backend.deletedMeasurementIds)
+        assertEquals(1, (result as SyncResult.Success).data.deleted)
+        assertTrue(openScale.measurements.values.all { it.hasValidWeight() })
+    }
+
+    @Test
+    fun categoryAbsenceRequiresCompleteSnapshotCapabilityAndKeepsRetry() = runTest {
+        backend.useGlucoseCategory()
+        backend.submit(backend.pendingOp("insert", mGlucose(7, 1000)))
+        openScale.put(m(7, 1000))
+        backend.wire.clear()
+
+        for (version in listOf(5, null)) {
+            openScale.providerApiVersion = version
+            assertTrue(backend.submit(backend.pendingOp("update", m(7, 1000))) is SyncResult.Failure)
+            assertTrue(backend.wire.isEmpty())
+            assertEquals(1, backend.pendingRetryCount())
+        }
+        openScale.providerApiVersion = 6
+        backend.retryPending()
+        assertEquals(listOf("delete@1000/u1"), backend.wire)
+        assertEquals(0, backend.pendingRetryCount())
+    }
+
+    @Test
+    fun categoryDeleteFailureSurvivesRestartAndRechecksRestoredValues() = runTest {
+        backend.useGlucoseCategory()
+        openScale.providerApiVersion = 6
+        backend.submit(backend.pendingOp("insert", mGlucose(7, 1000)))
+        openScale.put(m(7, 1000))
+        backend.scripted.addLast(SyncResult.Failure(SyncResult.ErrorType.API_ERROR))
+        backend.submit(backend.pendingOp("update", m(7, 1000)))
+        assertEquals(1, backend.pendingRetryCount())
+
+        openScale.put(mGlucose(7, 1000, 110f))
+        val restarted = FakeBackend(ctx, prefs).apply {
+            useGlucoseCategory()
+            openScaleDataService = openScale
+        }
+        restarted.retryPending()
+        assertEquals(listOf("update#7@1000"), restarted.wire)
+        assertEquals(0, restarted.pendingRetryCount())
+    }
+
+    @Test
+    fun categoryDeleteRetriesAfterRestartWithoutAffectingOtherBackend() = runTest {
+        backend.useGlucoseCategory()
+        openScale.providerApiVersion = 6
+        val weightBackend = FakeBackend(ctx, prefs, name = "WeightCategory").apply {
+            openScaleDataService = openScale
+        }
+        ctx.getSharedPreferences("export_ledger_WeightCategory", Context.MODE_PRIVATE).edit().clear().commit()
+        ctx.getSharedPreferences("retry_queue_WeightCategory", Context.MODE_PRIVATE).edit().clear().commit()
+        backend.submit(backend.pendingOp("insert", mGlucose(7, 1000)))
+        weightBackend.submit(weightBackend.pendingOp("insert", mGlucose(7, 1000)))
+        openScale.put(m(7, 1000))
+        backend.scripted.addLast(SyncResult.Failure(SyncResult.ErrorType.API_ERROR))
+        backend.submit(backend.pendingOp("update", m(7, 1000)))
+        assertEquals(1, backend.pendingRetryCount())
+
+        val restarted = FakeBackend(ctx, prefs).apply {
+            useGlucoseCategory()
+            openScaleDataService = openScale
+        }
+        openScale.readFails = true
+        restarted.retryPending()
+        assertTrue(restarted.wire.isEmpty())
+        assertEquals(1, restarted.pendingRetryCount())
+        openScale.readFails = false
+        restarted.retryPending()
+        assertEquals(listOf("delete@1000/u1"), restarted.wire)
+        assertEquals(0, restarted.pendingRetryCount())
+
+        weightBackend.wire.clear()
+        weightBackend.reconcile(listOf(m(7, 1000)))
+        assertTrue(weightBackend.deletedMeasurementIds.isEmpty())
+        assertEquals(listOf("update#7@1000"), weightBackend.wire)
+    }
+
+    @Test
+    fun categoryRemovalAfterPartiallyCompletedMoveDoesNotDeleteTwice() = runTest {
+        backend.useGlucoseCategory()
+        openScale.providerApiVersion = 6
+        backend.submit(backend.pendingOp("insert", mGlucose(7, 1000)))
+        backend.scripted.addLast(SyncResult.Success(Unit))
+        backend.scripted.addLast(SyncResult.Failure(SyncResult.ErrorType.API_ERROR))
+        backend.submit(backend.pendingOp("update", mGlucose(7, 2000)))
+        openScale.put(m(7, 2000))
+        backend.wire.clear()
+
+        val result = backend.reconcile(listOf(m(7, 2000))) as SyncResult.Success
+        assertTrue(backend.wire.isEmpty())
+        assertEquals(0, result.data.deleted)
+        assertEquals(1, result.data.unchanged)
+    }
+
+    @Test
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    fun categoryDeleteAndUpdateAreSerializedAcrossBackendInstances() = runTest {
+        backend.useGlucoseCategory()
+        openScale.providerApiVersion = 6
+        backend.submit(backend.pendingOp("insert", mGlucose(7, 1000)))
+        openScale.put(m(7, 1000))
+        val deleteEntered = CompletableDeferred<Unit>()
+        val finishDelete = CompletableDeferred<Unit>()
+        backend.beforeDelete = { deleteEntered.complete(Unit); finishDelete.await() }
+        val other = FakeBackend(ctx, prefs).apply {
+            useGlucoseCategory()
+            openScaleDataService = openScale
+        }
+
+        val deletion = async { backend.submit(backend.pendingOp("update", m(7, 1000))) }
+        deleteEntered.await()
+        openScale.put(mGlucose(7, 1000, 110f))
+        val update = async { other.submit(other.pendingOp("update", mGlucose(7, 1000, 110f))) }
+        runCurrent()
+        assertTrue(other.wire.isEmpty())
+        finishDelete.complete(Unit)
+        assertTrue(deletion.await() is SyncResult.Success)
+        assertTrue(update.await() is SyncResult.Success)
+        assertEquals(listOf("update#7@1000"), other.wire)
+        assertEquals(1, (other.reconcile(listOf(mGlucose(7, 1000, 110f))) as SyncResult.Success).data.unchanged)
+    }
+
+    @Test
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    fun failedConcurrentSubmissionsKeepBothRetryEntries() = runTest {
+        val other = FakeBackend(ctx, prefs)
+        val writeEntered = CompletableDeferred<Unit>()
+        val finishWrite = CompletableDeferred<Unit>()
+        backend.beforeWrite = { writeEntered.complete(Unit); finishWrite.await() }
+        backend.failAll = true
+        other.failAll = true
+        val first = async { backend.submit(backend.pendingOp("insert", m(7, 1000))) }
+        writeEntered.await()
+        val second = async { other.submit(other.pendingOp("insert", m(8, 2000))) }
+        runCurrent()
+        assertTrue(other.wire.isEmpty())
+        finishWrite.complete(Unit)
+        assertTrue(first.await() is SyncResult.Failure)
+        assertTrue(second.await() is SyncResult.Failure)
+        assertEquals(2, backend.pendingRetryCount())
+    }
+
+    @Test
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    fun retryCompletionDoesNotForgetANewerFailedUpdate() = runTest {
+        openScale.put(m(7, 1000))
+        backend.failAll = true
+        backend.submit(backend.pendingOp("insert", m(7, 1000)))
+        backend.failAll = false
+        val retryEntered = CompletableDeferred<Unit>()
+        val finishRetry = CompletableDeferred<Unit>()
+        backend.beforeWrite = { retryEntered.complete(Unit); finishRetry.await() }
+        val other = FakeBackend(ctx, prefs).apply { failAll = true }
+
+        val retry = async { backend.retryPending() }
+        retryEntered.await()
+        val update = async { other.submit(other.pendingOp("update", m(7, 1000, 81f))) }
+        runCurrent()
+        assertTrue(other.wire.isEmpty())
+        finishRetry.complete(Unit)
+        retry.await()
+        assertTrue(update.await() is SyncResult.Failure)
+        assertEquals(1, other.pendingRetryCount())
+    }
+
+    @Test
+    fun differentBackendsCanStillSyncIndependently() = runTest {
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        backend.beforeWrite = { entered.complete(Unit); release.await() }
+        val other = FakeBackend(ctx, prefs, name = "Independent")
+        val first = async { backend.submit(backend.pendingOp("insert", m(7, 1000))) }
+        entered.await()
+        val second = async { other.submit(other.pendingOp("insert", m(8, 2000))) }
+        assertTrue(second.await() is SyncResult.Success)
+        release.complete(Unit)
+        assertTrue(first.await() is SyncResult.Success)
+    }
+
+    @Test
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    fun reconcileRejectsSnapshotWhenConcurrentExportChangesLedger() = runTest {
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        backend.beforeWrite = { entered.complete(Unit); release.await() }
+        val other = FakeBackend(ctx, prefs)
+        val insert = async { backend.submit(backend.pendingOp("insert", m(7, 1000))) }
+        entered.await()
+        val reconcile = async { other.reconcile(emptyList()) }
+        runCurrent()
+        release.complete(Unit)
+        assertTrue(insert.await() is SyncResult.Success)
+        assertTrue(reconcile.await() is SyncResult.Failure)
+        assertTrue(other.wire.isEmpty())
+        assertEquals(1, (other.reconcile(listOf(m(7, 1000))) as SyncResult.Success).data.unchanged)
+    }
+
+    @Test
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    fun providerReconcileReadsAfterAnInFlightExportCompletes() = runTest {
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        backend.beforeWrite = { entered.complete(Unit); release.await() }
+        val other = FakeBackend(ctx, prefs).apply {
+            openScaleDataService = openScale
+            viewModel().setSelectedUserId(1)
+        }
+        val insert = async { backend.submit(backend.pendingOp("insert", m(7, 1000))) }
+        entered.await()
+        val reconcile = async { other.reconcileFromProvider() }
+        runCurrent()
+        openScale.put(m(7, 1000))
+        release.complete(Unit)
+        assertTrue(insert.await() is SyncResult.Success)
+        assertEquals(1, (reconcile.await() as SyncResult.Success).data.unchanged)
+        assertTrue(other.wire.isEmpty())
+    }
+
+    @Test
+    fun providerReconcileRejectsReadFailureWithoutDeleting() = runTest {
+        backend.viewModel().setSelectedUserId(1)
+        backend.submit(backend.pendingOp("insert", m(7, 1000)))
+        openScale.readFails = true
+        backend.wire.clear()
+
+        assertTrue(backend.reconcileFromProvider() is SyncResult.Failure)
+        assertTrue(backend.wire.isEmpty())
+        assertTrue(backend.deletedMeasurementIds.isEmpty())
+    }
+
+    @Test
+    fun providerReconcileRespectsSingleAndMultiUserScope() = runTest {
+        openScale.put(m(7, 1000, user = 1), m(8, 2000, user = 2))
+        backend.viewModel().setSelectedUserId(1)
+        assertTrue(backend.reconcileFromProvider() is SyncResult.Success)
+        assertEquals(listOf("insert#7@1000"), backend.wire)
+
+        val multi = FakeBackend(ctx, prefs, name = "MultiUserSnapshot", multiUser = true).apply {
+            openScaleDataService = openScale
+        }
+        ctx.getSharedPreferences("export_ledger_MultiUserSnapshot", Context.MODE_PRIVATE).edit().clear().commit()
+        assertTrue(multi.reconcileFromProvider() is SyncResult.Success)
+        assertEquals(listOf("insert#7@1000", "insert#8@2000"), multi.wire)
+    }
+
+    @Test
+    fun providerReconcileDoesNotDeleteOtherUsersWhenSelectionChanges() = runTest {
+        openScale.put(m(7, 1000, user = 1), m(8, 2000, user = 2))
+        backend.viewModel().setSelectedUserId(1)
+        backend.reconcileFromProvider()
+        backend.wire.clear()
+
+        backend.viewModel().setSelectedUserId(2)
+        assertTrue(backend.reconcileFromProvider() is SyncResult.Success)
+        assertEquals(listOf("insert#8@2000"), backend.wire)
+        assertTrue(backend.deletedMeasurementIds.isEmpty())
+    }
+
+    @Test
+    fun providerReconcileDistinguishesMissingSelectedUserFromEmptyHistory() = runTest {
+        backend.viewModel().setSelectedUserId(1)
+        backend.submit(backend.pendingOp("insert", m(7, 1000)))
+        backend.wire.clear()
+        assertTrue(backend.reconcileFromProvider() is SyncResult.Failure)
+        assertTrue(backend.wire.isEmpty())
+
+        openScale.emptyUsers += 1
+        assertTrue(backend.reconcileFromProvider() is SyncResult.Success)
+        assertEquals(listOf("delete@1000/u1"), backend.wire)
+    }
+
+    @Test
+    fun providerReconcileAbortsAllUsersWhenAnySnapshotFails() = runTest {
+        val multi = FakeBackend(ctx, prefs, name = "PartialSnapshot", multiUser = true).apply {
+            openScaleDataService = object : OpenScaleDataProvider(ctx, prefs) {
+                override fun getUsers() = listOf(OpenScaleUser(1, "Alice"), OpenScaleUser(2, "Bob"))
+                override fun getMeasurements(openScaleUser: OpenScaleUser): List<OpenScaleMeasurement> =
+                    if (openScaleUser.id == 1) listOf(m(7, 1000))
+                    else throw IllegalStateException("snapshot unavailable")
+            }
+        }
+        ctx.getSharedPreferences("export_ledger_PartialSnapshot", Context.MODE_PRIVATE).edit().clear().commit()
+        multi.submit(multi.pendingOp("insert", m(7, 1000)))
+        multi.submit(multi.pendingOp("insert", m(8, 2000, user = 2)))
+        multi.wire.clear()
+
+        assertTrue(multi.reconcileFromProvider() is SyncResult.Failure)
+        assertTrue(multi.wire.isEmpty())
+        assertTrue(multi.deletedMeasurementIds.isEmpty())
+    }
+
+    @Test
+    fun staleCategoryAbsenceAndInvalidPresentValueNeverDelete() = runTest {
+        backend.useGlucoseCategory()
+        openScale.providerApiVersion = 6
+        backend.submit(backend.pendingOp("insert", mGlucose(7, 1000)))
+        openScale.put(mGlucose(7, 1000))
+        backend.wire.clear()
+        assertTrue(backend.submit(backend.pendingOp("update", m(7, 1000))) is SyncResult.Success)
+        assertTrue(backend.wire.isEmpty())
+
+        backend.invalidIds += 7
+        openScale.put(mGlucose(7, 1000, null))
+        assertTrue(backend.submit(backend.pendingOp("update", mGlucose(7, 1000, null))) is SyncResult.Failure)
+        assertTrue(backend.deletedMeasurementIds.isEmpty())
+    }
+
+    @Test
+    fun weightlessInboundPropagatesCancellationDuringProviderVersionCheck() = runTest {
+        val b = inboundBackend()
+        openScale.cancelApiVersionCheck = true
+        b.inboundReadings += InboundMeasurement(
+            timeMs = 1000, weightKg = null,
+            valuesJson = """[{"identity":"builtin.blood_glucose","value":100}]"""
+        )
+
+        try {
+            b.runInbound(1)
+            org.junit.Assert.fail("Expected cancellation")
+        } catch (e: CancellationException) {
+            assertEquals("provider check cancelled", e.message)
+        }
+    }
 
     // --- Real-time dispatch ---------------------------------------------------------------
 
@@ -109,6 +479,7 @@ class ServiceInterfaceTest {
         backend.wire.clear()
         backend.submit(backend.pendingOp("update", m(7, 2000)))   // same id, new time
         assertEquals(listOf("delete@1000/u1", "insert#7@2000"), backend.wire)
+        assertEquals(listOf(7), backend.deletedMeasurementIds)
 
         // After the move the ledger sits at the new time → editing the value there is a plain update.
         backend.wire.clear()
@@ -120,6 +491,7 @@ class ServiceInterfaceTest {
     fun delete_forgetsLedgerEntry() = runTest {
         backend.submit(backend.pendingOp("insert", m(7, 1000)))
         backend.submit(PendingOp("delete", id = 7, userId = 1, dateMs = 1000))
+        assertEquals(listOf(7), backend.deletedMeasurementIds)
         backend.wire.clear()
         // id 7 is gone from the ledger → reconciling against an empty openScale issues no delete.
         assertTrue(backend.reconcile(emptyList()) is SyncResult.Success)
@@ -174,6 +546,7 @@ class ServiceInterfaceTest {
         // The stale op would have resurrected it; re-deriving turns it into the delete that never
         // made it out.
         assertEquals(listOf("delete@1000/u1"), backend.wire)
+        assertEquals(listOf(7), backend.deletedMeasurementIds)
         assertEquals(0, backend.pendingRetryCount())
     }
 
@@ -244,6 +617,29 @@ class ServiceInterfaceTest {
 
         assertEquals(emptyList<String>(), backend.wire)
         assertEquals(1, backend.pendingRetryCount())
+    }
+
+    @Test
+    fun drain_rejectsCorruptProviderSnapshotWithoutDeletingExportedRecord() = runTest {
+        val receiver = Robolectric.buildContentProvider(CapturingMeasurementProvider::class.java).create().get()
+        ShadowContentResolver.registerProviderInternal("com.health.openscale.provider", receiver)
+        backend.openScaleDataService = object : OpenScaleDataProvider(ctx, prefs, "com.health.openscale") {
+            override fun getUsers() = listOf(OpenScaleUser(1, "Alice"))
+        }
+        backend.submit(backend.pendingOp("insert", m(7, 1000)))
+        backend.scripted.addLast(SyncResult.Failure(SyncResult.ErrorType.API_ERROR))
+        backend.submit(backend.pendingOp("update", m(7, 1000)))
+
+        receiver.rows = listOf(arrayOf(7, 1000L, "[{}]"))
+        backend.wire.clear()
+        backend.retryPending()
+        assertTrue(backend.wire.isEmpty())
+        assertEquals(1, backend.pendingRetryCount())
+
+        receiver.rows = listOf(arrayOf(7, 1000L, """[{"identity":"builtin.weight","value":80}]"""))
+        backend.retryPending()
+        assertEquals(listOf("update#7@1000"), backend.wire)
+        assertEquals(0, backend.pendingRetryCount())
     }
 
     @Test
@@ -435,7 +831,34 @@ class ServiceInterfaceTest {
     }
 
     @Test
-    fun inbound_countsOnlyInsertsOpenScaleReallyStored() = runTest {
+    fun inbound_reportsUnchangedResultWhenRequestedValuesWereNotStored() = runTest {
+        val b = inboundBackend(m(1, 1000))
+        openScale.updateChangesNothing += 1000L
+        b.inboundReadings += InboundMeasurement(timeMs = 1000, weightKg = 81f)
+
+        assertTrue(b.runInbound(1) is SyncResult.Failure)
+        assertEquals(80f, openScale.measurements.getValue(1).weight)
+
+        openScale.updateChangesNothing.clear()
+        assertEquals(InboundStats(updated = 1), (b.runInbound(1) as SyncResult.Success).data)
+        assertEquals(81f, openScale.measurements.getValue(1).weight)
+    }
+
+    @Test
+    fun inbound_reportsUnchangedResultWhenClinicalValuesWereNotStored() = runTest {
+        val b = inboundBackend(m(1, 1000))
+        openScale.updateChangesNothing += 1000L
+        b.inboundReadings += InboundMeasurement(
+            timeMs = 1000, weightKg = null,
+            valuesJson = """[{"identity":"builtin.systolic_pressure","value":120},{"identity":"builtin.diastolic_pressure","value":80}]"""
+        )
+
+        assertTrue(b.runInbound(1) is SyncResult.Failure)
+        assertTrue(openScale.measurements.getValue(1).values.none { it.isBuiltin("SYSTOLIC_PRESSURE") })
+    }
+
+    @Test
+    fun inbound_reportsInsertsOpenScaleDidNotStore() = runTest {
         val b = inboundBackend()
         openScale.insertRejects += 5000L                       // provider drops it, reports nothing
         b.inboundReadings += InboundMeasurement(timeMs = 5000, weightKg = 81f)
@@ -443,9 +866,140 @@ class ServiceInterfaceTest {
 
         val r = b.runInbound(1)
 
-        // "The call did not throw" used to count as imported; the result is verified against
-        // openScale now, so only the row that actually landed counts.
-        assertEquals(InboundStats(imported = 1), (r as SyncResult.Success).data)
+        assertTrue(r is SyncResult.Failure)
+        assertEquals(listOf(6000L), openScale.measurements.values.map { it.date.time })
+        openScale.insertRejects.clear()
+        openScale.updateChangesNothing += 6000L
+        assertEquals(InboundStats(imported = 1), (b.runInbound(1) as SyncResult.Success).data)
+    }
+
+    @Test
+    fun inbound_partialClinicalInsertIsNotConfirmedOrMarkedAsEdited() = runTest {
+        val b = inboundBackend()
+        val pressure = """[{"identity":"builtin.systolic_pressure","value":120},{"identity":"builtin.diastolic_pressure","value":80}]"""
+        b.inboundReadings += InboundMeasurement(timeMs = 5000, weightKg = null, valuesJson = pressure)
+        openScale.dropGenericValues += 5000L
+
+        assertTrue(b.runInbound(1) is SyncResult.Failure)
+        assertFalse(ctx.getSharedPreferences("inbound_origin_Fake", Context.MODE_PRIVATE).contains("1:5000"))
+
+        openScale.dropGenericValues.clear()
+        assertEquals(InboundStats(updated = 1), (b.runInbound(1) as SyncResult.Success).data)
+        val saved = openScale.measurements.values.single()
+        assertEquals(120f, saved.values.single { it.isBuiltin("SYSTOLIC_PRESSURE") }.value!!, 0f)
+        assertEquals(80f, saved.values.single { it.isBuiltin("DIASTOLIC_PRESSURE") }.value!!, 0f)
+    }
+
+    @Test
+    fun inbound_partialClinicalUpdateIsNotConfirmedAndCanBeRetried() = runTest {
+        val b = inboundBackend(m(1, 1000))
+        val pressure = """[{"identity":"builtin.systolic_pressure","value":120},{"identity":"builtin.diastolic_pressure","value":80}]"""
+        b.inboundReadings += InboundMeasurement(timeMs = 1000, weightKg = 81f, valuesJson = pressure)
+        openScale.dropGenericValues += 1000L
+
+        assertTrue(b.runInbound(1) is SyncResult.Failure)
+        assertFalse(ctx.getSharedPreferences("inbound_origin_Fake", Context.MODE_PRIVATE).contains("1:1000"))
+        assertEquals(81f, openScale.measurements.getValue(1).weight, 0f)
+
+        openScale.dropGenericValues.clear()
+        assertEquals(InboundStats(updated = 1), (b.runInbound(1) as SyncResult.Success).data)
+        assertEquals(2, openScale.measurements.getValue(1).values.count {
+            it.isBuiltin("SYSTOLIC_PRESSURE") || it.isBuiltin("DIASTOLIC_PRESSURE")
+        })
+    }
+
+    @Test
+    fun inbound_partialUpdateOfAnExistingImportCanRetryAfterRestart() = runTest {
+        val b = inboundBackend()
+        b.inboundReadings += InboundMeasurement(timeMs = 1000, weightKg = 80f)
+        assertTrue(b.runInbound(1) is SyncResult.Success)
+        val pressure = """[{"identity":"builtin.systolic_pressure","value":120},{"identity":"builtin.diastolic_pressure","value":80}]"""
+        b.inboundReadings.clear()
+        b.inboundReadings += InboundMeasurement(timeMs = 1000, weightKg = 81f, valuesJson = pressure)
+        openScale.dropGenericValues += 1000L
+        assertTrue(b.runInbound(1) is SyncResult.Failure)
+
+        openScale.dropGenericValues.clear()
+        val restarted = inboundBackend()
+        restarted.inboundReadings += b.inboundReadings
+        assertEquals(InboundStats(updated = 1), (restarted.runInbound(1) as SyncResult.Success).data)
+        assertEquals(2, openScale.measurements.values.single().values.count {
+            it.isBuiltin("SYSTOLIC_PRESSURE") || it.isBuiltin("DIASTOLIC_PRESSURE")
+        })
+    }
+
+    @Test
+    fun inbound_userEditAfterPartialUpdateIsNotOverwritten() = runTest {
+        val b = inboundBackend()
+        b.inboundReadings += InboundMeasurement(timeMs = 1000, weightKg = 80f)
+        b.runInbound(1)
+        val pressure = """[{"identity":"builtin.systolic_pressure","value":120}]"""
+        b.inboundReadings.clear()
+        b.inboundReadings += InboundMeasurement(timeMs = 1000, weightKg = 81f, valuesJson = pressure)
+        openScale.dropGenericValues += 1000L
+        assertTrue(b.runInbound(1) is SyncResult.Failure)
+        val saved = openScale.measurements.values.single()
+        openScale.put(OpenScaleMeasurement.fromValues(
+            saved.id, saved.userId, saved.date, saved.username,
+            saved.values.map { if (it.isBuiltin("WEIGHT")) it.copy(value = 79f) else it }, saved.source
+        ))
+        openScale.dropGenericValues.clear()
+
+        assertEquals(InboundStats(), (b.runInbound(1) as SyncResult.Success).data)
+        assertEquals(79f, openScale.measurements.values.single().weight, 0f)
+        assertTrue(openScale.measurements.values.single().values.none { it.isBuiltin("SYSTOLIC_PRESSURE") })
+    }
+
+    @Test
+    fun inbound_userDeletionAfterPartialInsertIsRespectedUntilImportsAreCleared() = runTest {
+        val b = inboundBackend()
+        val glucose = """[{"identity":"builtin.blood_glucose","value":100}]"""
+        b.inboundReadings += InboundMeasurement(timeMs = 5000, weightKg = null, valuesJson = glucose)
+        openScale.dropGenericValues += 5000L
+        assertTrue(b.runInbound(1) is SyncResult.Failure)
+        openScale.measurements.clear()
+        openScale.dropGenericValues.clear()
+
+        assertEquals(InboundStats(), (b.runInbound(1) as SyncResult.Success).data)
+        assertTrue(openScale.measurements.isEmpty())
+        b.forgetImports(1)
+        assertEquals(InboundStats(imported = 1), (b.runInbound(1) as SyncResult.Success).data)
+    }
+
+    @Test
+    fun inbound_clinicalInsertRaceDoesNotClaimAnotherSourcesRecord() = runTest {
+        val b = inboundBackend()
+        val glucose = """[{"identity":"builtin.blood_glucose","value":100}]"""
+        b.inboundReadings += InboundMeasurement(timeMs = 5000, weightKg = null, valuesJson = glucose)
+        openScale.insertRaces[5000] = OpenScaleMeasurement.fromValues(
+            3, 1, Date(5000), "", OpenScaleMeasurementValue.parseList(glucose), source = "manual"
+        )
+
+        assertTrue(b.runInbound(1) is SyncResult.Failure)
+        assertFalse(ctx.getSharedPreferences("inbound_origin_Fake", Context.MODE_PRIVATE).contains("1:5000"))
+        assertEquals("manual", openScale.measurements.getValue(3).source)
+
+        openScale.updateChangesNothing += 5000L
+        assertEquals(InboundStats(), (b.runInbound(1) as SyncResult.Success).data)
+        assertFalse(ctx.getSharedPreferences("inbound_origin_Fake", Context.MODE_PRIVATE).contains("1:5000"))
+    }
+
+    @Test
+    fun inbound_surfacesProviderInsertAndUpdateExceptions() = runTest {
+        val b = inboundBackend(m(1, 1000))
+        b.inboundReadings += InboundMeasurement(timeMs = 1000, weightKg = 81f)
+        openScale.updateThrows = true
+        val updateFailure = b.runInbound(1)
+        assertTrue(updateFailure is SyncResult.Failure)
+        assertEquals("provider update failed", (updateFailure as SyncResult.Failure).cause?.message)
+
+        openScale.updateThrows = false
+        openScale.insertThrows = true
+        b.inboundReadings.clear()
+        b.inboundReadings += InboundMeasurement(timeMs = 2000, weightKg = 82f)
+        val insertFailure = b.runInbound(1)
+        assertTrue(insertFailure is SyncResult.Failure)
+        assertEquals("provider insert failed", (insertFailure as SyncResult.Failure).cause?.message)
     }
 
     @Test
@@ -457,6 +1011,95 @@ class ServiceInterfaceTest {
 
         assertEquals(emptyList<String>(), openScale.inboundWrites)
         assertEquals(InboundStats(), (r as SyncResult.Success).data)
+    }
+
+    @Test
+    fun inbound_genericOnlyReadingsAreInsertedAndDoNotOverwriteExistingWeight() = runTest {
+        val b = inboundBackend(m(1, 1000))
+        val pressure = """[{"identity":"builtin.systolic_pressure","value":120},{"identity":"builtin.diastolic_pressure","value":80}]"""
+        val glucose = """[{"identity":"builtin.blood_glucose","value":100}]"""
+        b.inboundReadings += InboundMeasurement(timeMs = 1000, weightKg = null, valuesJson = pressure)
+        b.inboundReadings += InboundMeasurement(timeMs = 5000, weightKg = null, valuesJson = glucose)
+
+        val result = b.runInbound(1)
+
+        assertEquals(InboundStats(imported = 1, updated = 1), (result as SyncResult.Success).data)
+        val updated = openScale.measurements.values.first { it.date.time == 1000L }
+        val inserted = openScale.measurements.values.first { it.date.time == 5000L }
+        assertEquals(80f, updated.weight, 0f)
+        assertEquals(120f, updated.values.first { it.isBuiltin("SYSTOLIC_PRESSURE") }.value!!, 0f)
+        assertFalse(inserted.hasValidWeight())
+        assertEquals(100f, inserted.values.first { it.isBuiltin("BLOOD_GLUCOSE") }.value!!, 0f)
+    }
+
+    @Test
+    fun inbound_genericOnlyReadingRequiresKnownCompatibleProvider() = runTest {
+        val b = inboundBackend()
+        b.inboundReadings += InboundMeasurement(
+            timeMs = 5000, weightKg = null,
+            valuesJson = """[{"identity":"builtin.blood_glucose","value":100}]"""
+        )
+        for (version in listOf(4, null)) {
+            openScale.providerApiVersion = version
+            assertTrue(b.runInbound(1) is SyncResult.Failure)
+            assertTrue(openScale.inboundWrites.isEmpty())
+        }
+    }
+
+    @Test
+    fun inbound_rejectsWeightlessEmptyAndFixedCompositionReadings() = runTest {
+        val b = inboundBackend()
+        b.inboundReadings += InboundMeasurement(timeMs = 1000, weightKg = null, valuesJson = "[]")
+        b.inboundReadings += InboundMeasurement(
+            timeMs = 2000, weightKg = null, fatPct = 20f,
+            valuesJson = """[{"identity":"builtin.blood_glucose","value":100}]"""
+        )
+
+        assertEquals(InboundStats(), (b.runInbound(1) as SyncResult.Success).data)
+        assertTrue(openScale.inboundWrites.isEmpty())
+    }
+
+    @Test
+    fun inbound_oldProviderStillImportsWeightButReportsUnsupportedClinicalData() = runTest {
+        val b = inboundBackend()
+        openScale.providerApiVersion = 4
+        b.inboundReadings += InboundMeasurement(timeMs = 1000, weightKg = 80f)
+        b.inboundReadings += InboundMeasurement(
+            timeMs = 2000, weightKg = null,
+            valuesJson = """[{"identity":"builtin.blood_glucose","value":100}]"""
+        )
+
+        assertTrue(b.runInbound(1) is SyncResult.Failure)
+        assertEquals(listOf("insert@1000/u1"), openScale.inboundWrites)
+    }
+
+    @Test
+    fun inbound_conflictingClinicalValueDoesNotOverwriteExistingReading() = runTest {
+        val prior = OpenScaleMeasurement.fromValues(
+            1, 1, Date(1000), "",
+            listOf(OpenScaleMeasurementValue("builtin.blood_glucose", "Glucose", "mg/dL", false, 90f))
+        )
+        val b = inboundBackend(prior)
+        b.inboundReadings += InboundMeasurement(
+            timeMs = 1000, weightKg = null,
+            valuesJson = """[{"identity":"builtin.blood_glucose","value":100}]"""
+        )
+
+        assertTrue(b.runInbound(1) is SyncResult.Failure)
+        assertTrue(openScale.inboundWrites.isEmpty())
+        assertEquals(90f, openScale.measurements[1]!!.values.single().value!!, 0f)
+    }
+
+    @Test
+    fun inbound_duplicateTimestampsAreReportedWithoutDiscardingUnrelatedReadings() = runTest {
+        val b = inboundBackend()
+        val glucose = """[{"identity":"builtin.blood_glucose","value":100}]"""
+        b.inboundReadings += InboundMeasurement(timeMs = 1000, weightKg = null, valuesJson = glucose)
+        b.inboundReadings += InboundMeasurement(timeMs = 1000, weightKg = null, valuesJson = glucose)
+        b.inboundReadings += InboundMeasurement(timeMs = 2000, weightKg = 80f)
+
+        assertTrue(b.runInbound(1) is SyncResult.Failure)
+        assertEquals(listOf("insert@2000/u1"), openScale.inboundWrites)
     }
 
     @Test
@@ -485,6 +1128,43 @@ class ServiceInterfaceTest {
         assertEquals(emptyList<OpenScaleMeasurement>(), b.written)
         assertEquals(ReconcileStats(unchanged = 1), (r as SyncResult.Success).data)
         assertEquals(0, b.pendingRetryCount())
+    }
+
+    @Test
+    fun categoryFingerprintIgnoresUnrelatedChangesForOriginAndExportLedger() = runTest {
+        val b = inboundBackend(m(1, 1000))
+        b.acceptsWeightless = true
+        b.fingerprintProjection = { measurement ->
+            OpenScaleMeasurement.fromValues(
+                measurement.id, measurement.userId, measurement.date, measurement.username,
+                measurement.values.filter { it.isBuiltin("SYSTOLIC_PRESSURE") || it.isBuiltin("DIASTOLIC_PRESSURE") },
+                measurement.source
+            )
+        }
+        b.inboundReadings += InboundMeasurement(
+            timeMs = 1000, weightKg = null,
+            valuesJson = """[{"identity":"builtin.systolic_pressure","value":120},{"identity":"builtin.diastolic_pressure","value":80}]"""
+        )
+        assertTrue(b.runInbound(1) is SyncResult.Success)
+        val imported = openScale.measurements.getValue(1)
+        fun change(measurement: OpenScaleMeasurement, key: String, value: Float) =
+            OpenScaleMeasurement.fromValues(
+                measurement.id, measurement.userId, measurement.date, measurement.username,
+                measurement.values.map { if (it.isBuiltin(key)) it.copy(value = value) else it },
+                measurement.source
+            )
+
+        val weightChanged = change(imported, "WEIGHT", 81f)
+        openScale.put(weightChanged)
+        assertEquals(1, (b.reconcile(listOf(weightChanged)) as SyncResult.Success).data.unchanged)
+        assertTrue(b.written.isEmpty())
+
+        val pressureChanged = change(weightChanged, "SYSTOLIC_PRESSURE", 125f)
+        assertEquals(1, (b.reconcile(listOf(pressureChanged)) as SyncResult.Success).data.inserted)
+        b.written.clear()
+        val weightChangedAgain = change(pressureChanged, "WEIGHT", 82f)
+        assertEquals(1, (b.reconcile(listOf(weightChangedAgain)) as SyncResult.Success).data.unchanged)
+        assertTrue(b.written.isEmpty())
     }
 
     @Test
@@ -530,8 +1210,18 @@ class ServiceInterfaceTest {
         ctx.getSharedPreferences("inbound_origin_Fake", Context.MODE_PRIVATE).edit().clear().commit()
 
         b.reconcile(openScale.measurements.values.toList(), force = true)
+        assertTrue(b.submit(b.pendingOp("insert", openScale.measurements.values.single())) is SyncResult.Success)
 
         assertEquals(emptyList<OpenScaleMeasurement>(), b.written)
+    }
+
+    @Test
+    fun realtimeOperationPreservesMeasurementSource() = runTest {
+        val reading = m(7, 1000).copy(source = "ble:test.scale")
+
+        assertTrue(backend.submit(backend.pendingOp("insert", reading)) is SyncResult.Success)
+
+        assertEquals("ble:test.scale", backend.written.single().source)
     }
 
     @Test
@@ -626,12 +1316,94 @@ class ServiceInterfaceTest {
     }
 
     @Test
+    fun onReconciled_excludesWeightlessRowsFromWeightBackendSnapshots() = runTest {
+        val result = backend.reconcile(listOf(m(1, 1000), mNoWeight(2, 2000)))
+
+        assertTrue(result is SyncResult.Success)
+        assertEquals(listOf(1), backend.reconciledCalls.single().second)
+    }
+
+    @Test
+    fun weightlessOptInWorksForRealtimeReconcileRetryAndDelete() = runTest {
+        backend.acceptsWeightless = true
+        val reading = mNoWeight(2, 2000)
+        openScale.put(reading)
+        backend.scripted.addLast(SyncResult.Failure(SyncResult.ErrorType.API_ERROR, "temporary"))
+        assertTrue(backend.submit(backend.pendingOp("insert", reading)) is SyncResult.Failure)
+        assertEquals(1, backend.pendingRetryCount())
+
+        backend.retryPending()
+        assertEquals(0, backend.pendingRetryCount())
+        assertEquals(reading.values, backend.written.last().values)
+        backend.wire.clear()
+        assertEquals(1, (backend.reconcile(listOf(reading)) as SyncResult.Success).data.unchanged)
+        assertTrue(backend.wire.isEmpty())
+
+        val edited = OpenScaleMeasurement.fromValues(
+            reading.id, reading.userId, reading.date, reading.username,
+            reading.values.map { it.copy(value = 86f) }
+        )
+        assertTrue(backend.submit(backend.pendingOp("update", edited)) is SyncResult.Success)
+        assertEquals(86f, backend.written.last().values.single().value!!, 0f)
+        assertEquals(listOf("update#2@2000"), backend.wire)
+        backend.wire.clear()
+        assertTrue(backend.submit(PendingOp("delete", id = 2, userId = 1, dateMs = 2000)) is SyncResult.Success)
+        assertEquals(listOf("delete@2000/u1"), backend.wire)
+    }
+
+    @Test
+    fun weightlessOptInStillRejectsExplicitInvalidWeight() = runTest {
+        backend.acceptsWeightless = true
+        val result = backend.submit(backend.pendingOp("insert", m(1, 1000, weight = 0f)))
+        assertEquals(SyncResult.ErrorType.INVALID_DATA, (result as SyncResult.Failure).errorType)
+        assertTrue(backend.wire.isEmpty())
+    }
+
+    @Test
+    fun retryDoesNotExportAWeightlessEditToAWeightOnlyBackend() = runTest {
+        openScale.put(m(1, 1000))
+        backend.scripted.addLast(SyncResult.Failure(SyncResult.ErrorType.API_ERROR, "temporary"))
+        backend.submit(backend.pendingOp("insert", m(1, 1000)))
+        openScale.put(mNoWeight(1, 1000))
+        backend.wire.clear()
+
+        backend.retryPending()
+
+        assertTrue(backend.wire.isEmpty())
+        assertEquals(0, backend.pendingRetryCount())
+        assertEquals(1, (backend.reconcile(listOf(m(1, 1000))) as SyncResult.Success).data.inserted)
+    }
+
+    @Test
+    fun weightlessOptInIncludesRowsInBulkAndSnapshots() = runTest {
+        backend.acceptsWeightless = true
+        backend.batch = true
+        val result = backend.reconcile(listOf(m(1, 1000), mNoWeight(2, 2000), mPressure(3, 3000)))
+
+        assertEquals(3, (result as SyncResult.Success).data.inserted)
+        assertEquals(listOf("insertAll(3)"), backend.wire)
+        assertEquals(listOf(1, 2, 3), backend.reconciledCalls.single().second)
+    }
+
+    @Test
     fun onReconciled_notCalled_onNoOpReconcile() = runTest {
         val state = listOf(m(1, 1000, user = 1), m(2, 2000, user = 2))
         backend.reconcile(state)
         backend.reconciledCalls.clear()
         backend.reconcile(state)                         // nothing changed
         assertEquals(emptyList<Pair<Set<Int>, List<Int>>>(), backend.reconciledCalls)
+    }
+
+    @Test
+    fun onReconciled_alwaysSnapshotBackendFiresOnNoOpReconcile() = runTest {
+        val state = listOf(m(1, 1000, user = 1), m(2, 2000, user = 2))
+        backend.reconcile(state)
+        backend.reconciledCalls.clear()
+        backend.alwaysReconcileSnapshots = true
+
+        backend.reconcile(state)
+
+        assertEquals(setOf(1, 2), backend.reconciledCalls.single().first)
     }
 
     @Test
@@ -737,17 +1509,94 @@ class ServiceInterfaceTest {
     }
 
     @Test
-    fun move_whenStaleDeleteFails_stillInsertsAtNewTime() = runTest {
-        backend.submit(backend.pendingOp("insert", m(7, 1000)))     // ledger @1000
+    fun move_whenOldDeleteFails_keepsOldLedgerAndRetriesTheMove() = runTest {
+        openScale.put(m(7, 1000))
+        backend.submit(backend.pendingOp("insert", m(7, 1000)))
+        openScale.put(m(7, 2000))
         backend.wire.clear()
-        backend.scripted.addLast(SyncResult.Failure(SyncResult.ErrorType.API_ERROR))  // the cleanup delete fails
-        backend.submit(backend.pendingOp("update", m(7, 2000)))     // move
-        assertEquals(listOf("delete@1000/u1", "insert#7@2000"), backend.wire)
+        backend.scripted.addLast(SyncResult.Failure(SyncResult.ErrorType.API_ERROR))
 
-        // The ledger still advanced to the new time → editing there is a plain update.
+        assertTrue(backend.submit(backend.pendingOp("update", m(7, 2000))) is SyncResult.Failure)
+        assertEquals(listOf("delete@1000/u1"), backend.wire)
+        assertEquals(1, backend.pendingRetryCount())
+
+        backend.wire.clear()
+        backend.retryPending()
+        assertEquals(listOf("delete@1000/u1", "insert#7@2000"), backend.wire)
+        assertEquals(listOf(7, 7), backend.deletedMeasurementIds)
+        assertEquals(0, backend.pendingRetryCount())
+
         backend.wire.clear()
         backend.submit(backend.pendingOp("update", m(7, 2000, weight = 90f)))
         assertEquals(listOf("update#7@2000"), backend.wire)
+    }
+
+    @Test
+    fun reconcile_whenMoveDeleteFails_reportsFailureAndRetainsRetry() = runTest {
+        openScale.put(m(7, 1000))
+        backend.submit(backend.pendingOp("insert", m(7, 1000)))
+        openScale.put(m(7, 2000))
+        backend.wire.clear()
+        backend.scripted.addLast(SyncResult.Failure(SyncResult.ErrorType.API_ERROR))
+
+        assertTrue(backend.reconcile(listOf(m(7, 2000))) is SyncResult.Failure)
+        assertEquals(listOf("delete@1000/u1"), backend.wire)
+        assertEquals(1, backend.pendingRetryCount())
+
+        backend.wire.clear()
+        backend.retryPending()
+        assertEquals(listOf("delete@1000/u1", "insert#7@2000"), backend.wire)
+    }
+
+    @Test
+    fun move_whenNewInsertFails_doesNotDeleteTheOldRecordAgainAfterRestart() = runTest {
+        openScale.put(m(7, 1000))
+        backend.submit(backend.pendingOp("insert", m(7, 1000)))
+        openScale.put(m(7, 2000))
+        backend.wire.clear()
+        backend.scripted.addLast(SyncResult.Success(Unit))
+        backend.scripted.addLast(SyncResult.Failure(SyncResult.ErrorType.API_ERROR))
+
+        assertTrue(backend.submit(backend.pendingOp("update", m(7, 2000))) is SyncResult.Failure)
+        assertEquals(listOf("delete@1000/u1", "insert#7@2000"), backend.wire)
+
+        val restarted = FakeBackend(ctx, prefs).also { it.openScaleDataService = openScale }
+        restarted.retryPending()
+        assertEquals(listOf("insert#7@2000"), restarted.wire)
+        assertEquals(0, restarted.pendingRetryCount())
+    }
+
+    @Test
+    fun deletingAnUnfinishedMoveTargetsThePreviouslyExportedTime() = runTest {
+        openScale.put(m(7, 1000))
+        backend.submit(backend.pendingOp("insert", m(7, 1000)))
+        openScale.put(m(7, 2000))
+        backend.scripted.addLast(SyncResult.Failure(SyncResult.ErrorType.API_ERROR))
+        backend.submit(backend.pendingOp("update", m(7, 2000)))
+        openScale.measurements.remove(7)
+        backend.wire.clear()
+
+        assertTrue(backend.submit(PendingOp("delete", id = 7, userId = 1, dateMs = 2000)) is SyncResult.Success)
+        assertEquals(listOf("delete@1000/u1"), backend.wire)
+        backend.retryPending()
+        assertEquals(0, backend.pendingRetryCount())
+    }
+
+    @Test
+    fun returningToOldTimeAfterFailedMoveReinsertsTheDeletedRecord() = runTest {
+        openScale.put(m(7, 1000))
+        backend.submit(backend.pendingOp("insert", m(7, 1000)))
+        openScale.put(m(7, 2000))
+        backend.scripted.addLast(SyncResult.Success(Unit))
+        backend.scripted.addLast(SyncResult.Failure(SyncResult.ErrorType.API_ERROR))
+        backend.submit(backend.pendingOp("update", m(7, 2000)))
+        openScale.put(m(7, 1000))
+        backend.wire.clear()
+
+        backend.retryPending()
+
+        assertEquals(listOf("insert#7@1000"), backend.wire)
+        assertEquals(0, backend.pendingRetryCount())
     }
 
     @Test

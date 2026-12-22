@@ -162,6 +162,18 @@ class HealthConnectServiceTest {
     }
 
     @Test
+    fun importOnlyDoesNotRequireOrRequestWriteAccess() = runTest {
+        service.viewModel().setSyncDirection(SyncDirection.IMPORT)
+        client.grantedPermissions = readPermissions
+        client.readsRejected = false
+
+        assertTrue(service.checkAllPermissionsGranted() is SyncResult.Success)
+        assertEquals(readPermissions + historyPermission, service.permissionsToRequest())
+        storeWeight(Instant.parse("2010-01-01T12:00:00Z"))
+        assertEquals(1, (service.runInbound(1) as SyncResult.Success).data.imported)
+    }
+
+    @Test
     fun decliningHistoryStillAllowsNormalSync() = runTest {
         service.viewModel().setSyncDirection(SyncDirection.BOTH)
         client.grantedPermissions = writePermissions + readPermissions

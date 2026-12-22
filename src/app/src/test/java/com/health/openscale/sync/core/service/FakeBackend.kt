@@ -46,9 +46,17 @@ class FakeDataProvider(
 
     /** openScale's current content, keyed by measurement id. Tests mutate this directly. */
     val measurements = linkedMapOf<Int, OpenScaleMeasurement>()
+    val emptyUsers = mutableSetOf<Int>()
 
     /** When set, reading openScale fails — the outstanding set must survive that untouched. */
     var readFails = false
+    var providerApiVersion: Int? = 5
+    var cancelApiVersionCheck = false
+
+    override fun getApiVersion(): Int? {
+        if (cancelApiVersionCheck) throw kotlinx.coroutines.CancellationException("provider check cancelled")
+        return providerApiVersion
+    }
 
     /** Inbound writes, in order: "insert@<time>/u<user>" / "update@<time>/u<user>". */
     val inboundWrites = mutableListOf<String>()
@@ -64,12 +72,16 @@ class FakeDataProvider(
 
     /** Timestamps openScale refuses to insert, to prove they are not counted as imported. */
     val insertRejects = mutableSetOf<Long>()
+    val dropGenericValues = mutableSetOf<Long>()
+    val insertRaces = mutableMapOf<Long, OpenScaleMeasurement>()
+    var insertThrows = false
+    var updateThrows = false
 
     fun put(vararg ms: OpenScaleMeasurement) = ms.forEach { measurements[it.id] = it }
 
     override fun getUsers(): List<OpenScaleUser> {
         if (readFails) throw IllegalStateException("openScale unreachable")
-        return measurements.values.map { it.userId }.distinct().map { OpenScaleUser(it, "u$it") }
+        return (measurements.values.map { it.userId } + emptyUsers).distinct().map { OpenScaleUser(it, "u$it") }
     }
 
     override fun getMeasurements(openScaleUser: OpenScaleUser): List<OpenScaleMeasurement> {
@@ -80,25 +92,35 @@ class FakeDataProvider(
     // The real provider cannot tell a suppressed duplicate from a stored row (openScale returns a
     // null Uri either way), which is exactly why runInbound verifies its inserts by re-reading.
     override fun insertMeasurement(
-        userId: Int, dateMs: Long, weightKg: Float,
+        userId: Int, dateMs: Long, weightKg: Float?,
         fat: Float?, water: Float?, muscle: Float?, valuesJson: String?, source: String?
     ): Boolean {
+        if (insertThrows) throw IllegalStateException("provider insert failed")
         inboundWrites += "insert@$dateMs/u$userId"
         insertSources += source
         if (dateMs in insertRejects) return true
+        insertRaces[dateMs]?.let {
+            measurements[it.id] = it
+            return true
+        }
         val id = (measurements.keys.maxOrNull() ?: 0) + 1
         measurements[id] = OpenScaleMeasurement.fromValues(
-            id, userId, Date(dateMs), "", stored(weightKg, fat, water, muscle, valuesJson),
+            id, userId, Date(dateMs), "", stored(weightKg, fat, water, muscle, valuesJson.takeUnless { dateMs in dropGenericValues }),
             source = "provider:$callingPackage" + (source?.let { "/$it" } ?: "")
-        )
+        ).also { measurement ->
+            if ((providerApiVersion ?: 0) >= 7 && source != null) {
+                measurement.values.filter { value -> OpenScaleMeasurementValue.parseList(valuesJson).any { it.identity == value.identity } }
+                    .forEach { it.source = "provider:$callingPackage/$source" }
+            }
+        }
         return true
     }
 
     /** The value set openScale stores for an inbound write: weight in kg, fat/water/muscle in %. */
     private fun stored(
-        weightKg: Float, fat: Float?, water: Float?, muscle: Float?, valuesJson: String?
+        weightKg: Float?, fat: Float?, water: Float?, muscle: Float?, valuesJson: String?
     ): List<OpenScaleMeasurementValue> = buildList {
-        add(OpenScaleMeasurementValue("builtin.weight", "Weight", "kg", false, weightKg))
+        weightKg?.let { add(OpenScaleMeasurementValue("builtin.weight", "Weight", "kg", false, it)) }
         fat?.let { add(OpenScaleMeasurementValue("builtin.body_fat", "Body fat", "%", false, it)) }
         water?.let { add(OpenScaleMeasurementValue("builtin.water", "Water", "%", false, it)) }
         muscle?.let { add(OpenScaleMeasurementValue("builtin.muscle", "Muscle", "%", false, it)) }
@@ -106,15 +128,25 @@ class FakeDataProvider(
     }
 
     override fun updateMeasurement(
-        userId: Int, dateMs: Long, weightKg: Float,
-        fat: Float?, water: Float?, muscle: Float?, valuesJson: String?
+        userId: Int, dateMs: Long, weightKg: Float?,
+        fat: Float?, water: Float?, muscle: Float?, valuesJson: String?, source: String?
     ): Boolean {
+        if (updateThrows) throw IllegalStateException("provider update failed")
         inboundWrites += "update@$dateMs/u$userId"
         if (dateMs in updateChangesNothing) return false
         // Like the real provider: the passed values replace their counterparts, the rest stays.
         val existing = measurements.values.firstOrNull { it.userId == userId && it.date.time == dateMs }
         if (existing != null) {
-            val incoming = stored(weightKg, fat, water, muscle, valuesJson)
+            val incoming = stored(weightKg, fat, water, muscle, valuesJson.takeUnless { dateMs in dropGenericValues })
+                .map { value ->
+                    val old = existing.values.firstOrNull { it.identity == value.identity }
+                    if (old != null && old == value) old else value.apply {
+                        if ((providerApiVersion ?: 0) >= 7 && source != null &&
+                            OpenScaleMeasurementValue.parseList(valuesJson).any { it.identity == identity }) {
+                            this.source = "provider:$callingPackage/$source"
+                        }
+                    }
+                }
             val ids = incoming.mapTo(HashSet()) { it.identity }
             measurements[existing.id] = OpenScaleMeasurement.fromValues(
                 existing.id, userId, existing.date, existing.username,
@@ -144,6 +176,13 @@ class FakeBackend(
     override val isMultiUser: Boolean get() = multiUser
     override val supportsInbound: Boolean get() = inbound
     override val exportsUnchangedImports: Boolean get() = keepsImported
+    var acceptsWeightless = false
+    override fun supportsWeightlessMeasurement(measurement: OpenScaleMeasurement): Boolean = acceptsWeightless
+    var categoryAbsent: (OpenScaleMeasurement) -> Boolean = { false }
+    override fun isCategoryAbsent(measurement: OpenScaleMeasurement): Boolean = categoryAbsent(measurement)
+    var fingerprintProjection: (OpenScaleMeasurement) -> OpenScaleMeasurement = { it }
+    override fun fingerprintMeasurement(measurement: OpenScaleMeasurement): OpenScaleMeasurement =
+        fingerprintProjection(measurement)
 
     /** Every raw wire op in order, e.g. "insert#7@1000", "delete@1000", "clear:1", "connect", "insertAll(3)". */
     val wire = mutableListOf<String>()
@@ -163,6 +202,8 @@ class FakeBackend(
 
     /** When true, the write ops throw instead of returning — the crash path of issues #34/#35. */
     var throwsOnWrite = false
+    var beforeWrite: suspend (OpenScaleMeasurement) -> Unit = {}
+    var beforeDelete: suspend () -> Unit = {}
 
     /** When true, insertAll/updateAll become one batch call instead of the default per-item loop. */
     var batch = false
@@ -178,10 +219,17 @@ class FakeBackend(
     val reconciledCalls = mutableListOf<Pair<Set<Int>, List<Int>>>()
     /** When true, onReconciled throws — to assert a hook failure doesn't break reconcile. */
     var failOnReconciled = false
+    var alwaysReconcileSnapshots = false
 
-    override suspend fun onReconciled(current: List<OpenScaleMeasurement>, changedUserIds: Set<Int>) {
+    override val reconcileAllSnapshotUsers: Boolean get() = alwaysReconcileSnapshots
+
+    override suspend fun onReconciled(
+        current: List<OpenScaleMeasurement>,
+        changedUserIds: Set<Int>
+    ): SyncResult<Unit> {
         if (failOnReconciled) throw RuntimeException("onReconciled boom")
         reconciledCalls += changedUserIds to current.map { it.id }
+        return SyncResult.Success(Unit)
     }
 
     private fun next(): SyncResult<Unit> = when {
@@ -203,7 +251,8 @@ class FakeBackend(
     /** The measurements the single-item writes received, in order — to check WHAT went out. */
     val written = mutableListOf<OpenScaleMeasurement>()
 
-    private fun write(measurement: OpenScaleMeasurement): SyncResult<Unit> {
+    private suspend fun write(measurement: OpenScaleMeasurement): SyncResult<Unit> {
+        beforeWrite(measurement)
         written += measurement
         return when {
             throwsOnWrite -> throw IllegalArgumentException("percentage must not be more than 100.0%")
@@ -214,7 +263,14 @@ class FakeBackend(
     }
 
     override suspend fun delete(userId: Int, date: Date): SyncResult<Unit> {
+        beforeDelete()
         wire += "delete@${date.time}/u$userId"; return next()
+    }
+
+    val deletedMeasurementIds = mutableListOf<Int>()
+    override suspend fun deleteMeasurement(measurementId: Int, userId: Int, date: Date): SyncResult<Unit> {
+        deletedMeasurementIds += measurementId
+        return super.deleteMeasurement(measurementId, userId, date)
     }
 
     override suspend fun clear(userId: Int): SyncResult<Unit> {

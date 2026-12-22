@@ -21,6 +21,7 @@ import android.content.ContentResolver
 import android.content.ContentValues
 import android.content.Context
 import android.content.SharedPreferences
+import android.database.Cursor
 import android.net.Uri
 import com.health.openscale.sync.core.datatypes.OpenScaleMeasurement
 import com.health.openscale.sync.core.datatypes.OpenScaleMeasurementValue
@@ -35,7 +36,7 @@ import java.util.Date
  * [com.health.openscale.sync.core.service.ServiceInterface.reconcile] reads an empty list as
  * "everything was deleted". Callers decide whether to carry on empty or abort.
  */
-class OpenScaleUnavailableException(message: String) : IllegalStateException(message)
+class OpenScaleUnavailableException(message: String, cause: Throwable? = null) : IllegalStateException(message, cause)
 
 /**
  * Reads openScale's ContentProvider. Normally it follows the openScale variant the user selected;
@@ -59,6 +60,8 @@ open class OpenScaleDataProvider(
          *  (v3 = generic values identify types by the namespaced, cross-installation
          *  `identity`; the legacy key/typeId pair is no longer emitted by openScale). */
         const val MIN_API_VERSION = 3
+        const val WEIGHTLESS_INSERT_API_VERSION = 5
+        const val COMPLETE_SNAPSHOT_API_VERSION = 6
 
         /** The openScale release that first serves [MIN_API_VERSION]. Only ever shown to the user
          *  ("update to 3.1.3 or newer") — the gate itself compares API versions, never this string.
@@ -85,25 +88,20 @@ open class OpenScaleDataProvider(
         val users = arrayListOf<OpenScaleUser>()
 
         records.use { record ->
+            val idColumn = record.getColumnIndex("_ID")
+            val usernameColumn = record.getColumnIndex("username")
+            if (idColumn < 0 || usernameColumn < 0) {
+                throw OpenScaleUnavailableException("User cursor from '$authority' is missing _ID or username")
+            }
+            val ids = HashSet<Int>()
             while (record.moveToNext()) {
-                var id: Int? = null
-                var username: String? = null
-
-                for (i in 0 until record.columnCount) {
-                    if (record.getColumnName(i).equals("_ID")) {
-                        id = record.getInt(i)
-                    }
-
-                    if (record.getColumnName(i).equals("username")) {
-                        username = record.getString(i)
-                    }
+                if (record.getType(idColumn) != Cursor.FIELD_TYPE_INTEGER ||
+                    record.getType(usernameColumn) != Cursor.FIELD_TYPE_STRING) {
+                    throw OpenScaleUnavailableException("User row from '$authority' has an invalid _ID or username")
                 }
-
-                if (id != null && username != null) {
-                    users.add(OpenScaleUser(id, username))
-                } else {
-                    Timber.e("ID or username missing")
-                }
+                val id = record.getInt(idColumn)
+                if (!ids.add(id)) throw OpenScaleUnavailableException("User cursor from '$authority' contains duplicate IDs")
+                users.add(OpenScaleUser(id, record.getString(usernameColumn)))
             }
         }
 
@@ -190,31 +188,36 @@ open class OpenScaleDataProvider(
         val measurements = arrayListOf<OpenScaleMeasurement>()
 
         records.use { record ->
+            val idColumn = record.getColumnIndex("_ID")
+            val dateColumn = record.getColumnIndex("datetime")
+            val valuesColumn = record.getColumnIndex("values_json")
+            val sourceColumn = record.getColumnIndex("source")
+            if (idColumn < 0 || dateColumn < 0 || valuesColumn < 0) {
+                throw OpenScaleUnavailableException("Measurement cursor from '$authority' is missing _ID, datetime, or values_json")
+            }
+            val ids = HashSet<Int>()
             while (record.moveToNext()) {
-                var id: Int? = null
-                var dateTime: Date? = null
-                var valuesJson: String? = null
-                var source: String? = null
-
-                for (i in 0 until record.columnCount) {
-                    when (record.getColumnName(i)) {
-                        "_ID"      -> id = record.getInt(i)
-                        "datetime" -> dateTime = Date(record.getLong(i))
-                        "values_json" -> valuesJson = record.getString(i)
-                        "source" -> source = record.getString(i)
-                    }
+                if (record.getType(idColumn) != Cursor.FIELD_TYPE_INTEGER ||
+                    record.getType(dateColumn) != Cursor.FIELD_TYPE_INTEGER ||
+                    record.getType(valuesColumn) != Cursor.FIELD_TYPE_STRING ||
+                    (sourceColumn >= 0 && record.getType(sourceColumn) != Cursor.FIELD_TYPE_NULL &&
+                        record.getType(sourceColumn) != Cursor.FIELD_TYPE_STRING)) {
+                    throw OpenScaleUnavailableException("Measurement row from '$authority' has invalid field types")
                 }
-
-                if (id != null && dateTime != null && valuesJson != null) {
-                    // weight/fat/water/muscle are derived from the generic value set (single source).
-                    measurements.add(
-                        OpenScaleMeasurement.fromValues(
-                            id, openScaleUser.id, dateTime, openScaleUser.username, OpenScaleMeasurementValue.parseList(valuesJson), source
-                        )
+                val id = record.getInt(idColumn)
+                if (!ids.add(id)) throw OpenScaleUnavailableException("Measurement cursor from '$authority' contains duplicate IDs")
+                val parsedValues = try {
+                    OpenScaleMeasurementValue.parseRequiredList(record.getString(valuesColumn))
+                } catch (e: IllegalArgumentException) {
+                    throw OpenScaleUnavailableException("Invalid measurement values from '$authority' for user ${openScaleUser.id}", e)
+                }
+                measurements.add(
+                    OpenScaleMeasurement.fromValues(
+                        id, openScaleUser.id, Date(record.getLong(dateColumn)),
+                        openScaleUser.username, parsedValues,
+                        if (sourceColumn >= 0) record.getString(sourceColumn) else null
                     )
-                } else {
-                    Timber.e("Measurement row missing _ID/datetime/values_json")
-                }
+                )
             }
         }
 
@@ -236,11 +239,11 @@ open class OpenScaleDataProvider(
      * and lets the fixed columns win on overlap.
      */
     private fun measurementValues(
-        dateMs: Long, weightKg: Float,
+        dateMs: Long, weightKg: Float?,
         fat: Float?, water: Float?, muscle: Float?, valuesJson: String?
     ) = ContentValues().apply {
         put("datetime", dateMs)
-        put("weight", weightKg)
+        weightKg?.let { put("weight", it) }
         fat?.let { put("fat", it) }
         water?.let { put("water", it) }
         muscle?.let { put("muscle", it) }
@@ -258,19 +261,18 @@ open class OpenScaleDataProvider(
      * measurement's origin next to this app's package, older versions ignore the column.
      */
     open fun insertMeasurement(
-        userId: Int, dateMs: Long, weightKg: Float,
+        userId: Int, dateMs: Long, weightKg: Float?,
         fat: Float? = null, water: Float? = null, muscle: Float? = null, valuesJson: String? = null,
         source: String? = null
-    ): Boolean =
-        runCatching {
-            context.contentResolver.insert(
-                measurementUri(userId),
-                measurementValues(dateMs, weightKg, fat, water, muscle, valuesJson).apply {
-                    source?.let { put("source", it) }
-                }
-            )
-            true
-        }.getOrElse { Timber.e(it, "inbound insert failed"); false }
+    ): Boolean {
+        context.contentResolver.insert(
+            measurementUri(userId),
+            measurementValues(dateMs, weightKg, fat, water, muscle, valuesJson).apply {
+                source?.let { put("source", it) }
+            }
+        )
+        return true
+    }
 
     /**
      * Inbound: enrich the measurement openScale already holds at [dateMs] for [userId]. Only the
@@ -281,15 +283,16 @@ open class OpenScaleDataProvider(
      * is a real "was anything imported" signal, not just "the call went through".
      */
     open fun updateMeasurement(
-        userId: Int, dateMs: Long, weightKg: Float,
-        fat: Float? = null, water: Float? = null, muscle: Float? = null, valuesJson: String? = null
+        userId: Int, dateMs: Long, weightKg: Float?,
+        fat: Float? = null, water: Float? = null, muscle: Float? = null, valuesJson: String? = null,
+        source: String? = null
     ): Boolean =
-        runCatching {
-            context.contentResolver.update(
-                measurementUri(userId),
-                measurementValues(dateMs, weightKg, fat, water, muscle, valuesJson),
-                null, null
-            ) > 0
-        }.getOrElse { Timber.e(it, "inbound update failed"); false }
+        context.contentResolver.update(
+            measurementUri(userId),
+            measurementValues(dateMs, weightKg, fat, water, muscle, valuesJson).apply {
+                source?.let { put("source", it) }
+            },
+            null, null
+        ) > 0
 
 }

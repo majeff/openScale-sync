@@ -45,6 +45,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Menu
@@ -86,6 +88,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.livedata.observeAsState
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -138,7 +141,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var navController : NavHostController
     private lateinit var openScaleService: OpenScaleProvider
     private lateinit var openScaleDataService: OpenScaleDataProvider
-    private lateinit var syncServiceList : List<ServiceInterface>
+    private val syncServiceList = mutableStateListOf<ServiceInterface>()
+    private lateinit var syncPreferences: SharedPreferences
     private val currentTitle = MutableLiveData<String>()
     private var snackbarHostStateRef: SnackbarHostState? = null
 
@@ -151,6 +155,7 @@ class MainActivity : AppCompatActivity() {
 
         currentTitle.value = getString(R.string.title_overview)
         val sharedPreferences: SharedPreferences = getSharedPreferences(OpenScaleViewModel.SETTINGS_FILE, MODE_PRIVATE)
+        syncPreferences = sharedPreferences
 
         LogManager.init(this, sharedPreferences)
 
@@ -170,7 +175,7 @@ class MainActivity : AppCompatActivity() {
             openScaleService.init()
         }
 
-        syncServiceList = BackendRegistry.create(applicationContext, sharedPreferences)
+        syncServiceList.addAll(BackendRegistry.create(applicationContext, sharedPreferences))
 
         for (syncService in syncServiceList) {
             syncService.registerActivityResultLauncher(this)
@@ -258,8 +263,8 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
         // A recreated activity builds its own backends, so these connections are not reused.
         // lifecycleScope is already cancelled here, hence a scope of its own.
-        if (::syncServiceList.isInitialized) {
-            val services = syncServiceList
+        if (syncServiceList.isNotEmpty()) {
+            val services = syncServiceList.toList()
             CoroutineScope(Dispatchers.IO).launch { services.forEach { runCatching { it.close() } } }
         }
     }
@@ -450,7 +455,26 @@ class MainActivity : AppCompatActivity() {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(bottom = 4.dp)
                 )
-                syncServiceList.forEach { SyncServiceStatusRow(it) }
+                val visibleServices = BackendRegistry.visible(syncServiceList)
+                visibleServices.forEachIndexed { index, service ->
+                    SyncServiceStatusRow(
+                        syncService = service,
+                        groupedServices = if (BackendRegistry.isHealthConnect(service))
+                            syncServiceList.filter(BackendRegistry::isHealthConnect) else emptyList(),
+                        canMoveUp = index > 0,
+                        canMoveDown = index < visibleServices.lastIndex,
+                        onMove = { offset ->
+                            val reordered = BackendRegistry.moveVisible(
+                                syncPreferences,
+                                syncServiceList,
+                                service,
+                                visibleServices[index + offset]
+                            )
+                            syncServiceList.clear()
+                            syncServiceList.addAll(reordered)
+                        }
+                    )
+                }
             }
             Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
                 GlobalSyncButton()
@@ -567,12 +591,19 @@ class MainActivity : AppCompatActivity() {
 
     /** One status row per backend. Tap → opens that service's detail screen. */
     @Composable
-    fun SyncServiceStatusRow(syncService: ServiceInterface) {
+    fun SyncServiceStatusRow(
+        syncService: ServiceInterface,
+        groupedServices: List<ServiceInterface> = emptyList(),
+        canMoveUp: Boolean = false,
+        canMoveDown: Boolean = false,
+        onMove: (Int) -> Unit = {}
+    ) {
         val vm = syncService.viewModel()
-        val enabled = vm.syncEnabled.value
+        val statusServices = if (groupedServices.isEmpty()) listOf(syncService) else groupedServices
+        val enabled = statusServices.any { it.viewModel().syncEnabled.value }
         val lastSync by vm.lastSync.observeAsState()
-        val errorMessage by vm.errorMessage.observeAsState()
-        val pending = syncService.pendingRetryCount()
+        val errorMessage = statusServices.firstNotNullOfOrNull { it.viewModel().errorMessage.value }
+        val pending = statusServices.sumOf { it.pendingRetryCount() }
         val canOpen = openScaleService.viewModel().allPermissionsGranted.value &&
                 openScaleService.viewModel().connectAvailable.value
 
@@ -580,8 +611,7 @@ class MainActivity : AppCompatActivity() {
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(vertical = 4.dp),
-            onClick = { if (canOpen) navController.navigate(vm.getName()) },
-            enabled = canOpen
+            onClick = { if (canOpen) navController.navigate(vm.getName()) }
         ) {
             Row(
                 modifier = Modifier
@@ -642,6 +672,14 @@ class MainActivity : AppCompatActivity() {
                         color = statusColor
                     )
                 }
+                Column {
+                    IconButton(onClick = { onMove(-1) }, enabled = canMoveUp) {
+                        Icon(Icons.Filled.ArrowUpward, contentDescription = stringResource(R.string.sync_order_move_up))
+                    }
+                    IconButton(onClick = { onMove(1) }, enabled = canMoveDown) {
+                        Icon(Icons.Filled.ArrowDownward, contentDescription = stringResource(R.string.sync_order_move_down))
+                    }
+                }
                 Text("›", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
@@ -661,7 +699,7 @@ class MainActivity : AppCompatActivity() {
                     running = true
                     lifecycleScope.launch {
                         // Multi-user backends sync all users; single-user backends only their selected user.
-                        var allMeasurements = runCatching {
+                        runCatching {
                             withContext(Dispatchers.IO) {
                                 openScaleDataService.getUsers().flatMap { openScaleDataService.getMeasurements(it) }
                             }
@@ -692,24 +730,15 @@ class MainActivity : AppCompatActivity() {
                                 }
                             }
                         }
-                        // A failed re-read keeps the older list: it only lacks the new measurements,
-                        // none of which a ledger knows yet, so reconcile cannot take them as deleted.
-                        if (stats.imported.total > 0) allMeasurements = runCatching {
-                            withContext(Dispatchers.IO) {
-                                openScaleDataService.getUsers().flatMap { openScaleDataService.getMeasurements(it) }
-                            }
-                        }.getOrElse { e -> if (e is CancellationException) throw e; allMeasurements }
                         // Phase 2, outbound: reconcile (not just push) — heals missed inserts/updates
                         // AND deletes via the ledger. A backend whose import failed is left for the
                         // next run rather than exported to half-synced.
                         for (service in enabled.filter { it.exportEnabled() && it !in failures }) {
-                            val measurements = if (service.isMultiUser) allMeasurements
-                                else allMeasurements.filter { it.userId == service.viewModel().selectedUserId.value }
                             // Manual full sync → force, so a receiver that lost data gets everything back.
                             // Guarded like runFullSync(): a throwing backend must not take the
                             // click handler (and with it the app) down (issues #34/#35).
                             val r = try {
-                                service.reconcile(measurements, force = true)
+                                service.reconcileFromProvider(force = true)
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (e: Exception) {

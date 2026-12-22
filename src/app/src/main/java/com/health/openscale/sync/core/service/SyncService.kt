@@ -159,11 +159,21 @@ class SyncService : Service() {
             return
         }
 
-        val mode = intent?.extras?.getString("mode") ?: "none"
-        if (mode !in setOf("insert", "update", "delete", "clear", "changed")) {
-            Timber.w("Unknown mode='%s' -> ignoring", mode)
+        val requestedMode = intent?.extras?.getString("mode") ?: "none"
+        if (requestedMode !in setOf("insert", "update", "delete", "clear", "changed")) {
+            Timber.w("Unknown mode='%s' -> ignoring", requestedMode)
             return
         }
+        val eventValues = if (requestedMode == "insert" || requestedMode == "update") {
+            try {
+                OpenScaleMeasurementValue.parseRequiredList(intent?.getStringExtra("values"))
+            } catch (e: IllegalArgumentException) {
+                Timber.e(e, "Invalid measurement event; reconciling against openScale instead")
+                null
+            }
+        } else null
+        val mode = if ((requestedMode == "insert" || requestedMode == "update") && eventValues == null)
+            "changed" else requestedMode
 
         coroutineScope {
             for (syncService in syncServiceList) {
@@ -188,9 +198,12 @@ class SyncService : Service() {
                         Timber.d("SyncService %s id=%d userId=%d date=%s", mode, id, userId, date)
 
                         if (syncService.shouldSync(userId)) {
-                            val values = OpenScaleMeasurementValue.parseList(intent?.getStringExtra("values"))
+                            val values = checkNotNull(eventValues)
                             launch {
-                                val m = OpenScaleMeasurement.fromValues(id, userId, date, userMap[userId] ?: "", values)
+                                val m = OpenScaleMeasurement.fromValues(
+                                    id, userId, date, userMap[userId] ?: "", values,
+                                    source = intent?.getStringExtra("source")
+                                )
                                 val t = System.nanoTime()
                                 val res = runCatching {
                                     syncService.submit(syncService.pendingOp(mode, m))
@@ -202,10 +215,17 @@ class SyncService : Service() {
                                     is SyncResult.Success -> {
                                         vm.setLastSync(Instant.now())
                                         val fmt = DateFormat.getDateFormat(applicationContext).format(date)
-                                        val msg = if (mode == "insert")
-                                            getString(R.string.sync_service_measurement_inserted_info, m.weight, fmt)
-                                        else
-                                            getString(R.string.sync_service_measurement_updated_info, m.weight, fmt)
+                                        val msg = if (m.hasValidWeight()) {
+                                            if (mode == "insert")
+                                                getString(R.string.sync_service_measurement_inserted_info, m.weight, fmt)
+                                            else
+                                                getString(R.string.sync_service_measurement_updated_info, m.weight, fmt)
+                                        } else {
+                                            if (mode == "insert")
+                                                getString(R.string.sync_service_measurement_inserted_without_weight_info, fmt)
+                                            else
+                                                getString(R.string.sync_service_measurement_updated_without_weight_info, fmt)
+                                        }
                                         syncService.setInfoMessage(msg)
                                         Timber.d("%s.%s() success in %d ms", name, mode, ms)
                                     }
@@ -298,25 +318,19 @@ class SyncService : Service() {
                             continue
                         }
                         launch {
-                            val allMeasurements = runCatching {
-                                withContext(Dispatchers.IO) {
-                                    dataProvider.getUsers().flatMap { dataProvider.getMeasurements(it) }
-                                }
-                            }.getOrElse { e ->
-                                if (e is CancellationException) throw e
-                                Timber.e(e, "%s: cannot read openScale -> skipping reconcile", name)
-                                return@launch
+                            val res = try {
+                                syncService.reconcileFromProvider()
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                Timber.e(e, "%s.reconcile() threw", name)
+                                null
                             }
-                            val measurements = if (syncService.isMultiUser) allMeasurements
-                                else allMeasurements.filter { it.userId == vm.selectedUserId.value }
-                            val res = runCatching { syncService.reconcile(measurements) }
-                                .onFailure { e -> Timber.e(e, "%s.reconcile() threw", name) }
-                                .getOrNull()
                             when (res) {
                                 is SyncResult.Success -> {
                                     vm.setLastSync(Instant.now())
-                                    Timber.d("%s.reconcile() success (%d of %d measurements sent, %d unchanged)",
-                                        name, res.data.sent, measurements.size, res.data.unchanged)
+                                    Timber.d("%s.reconcile() success (%d sent, %d unchanged)",
+                                        name, res.data.sent, res.data.unchanged)
                                 }
                                 is SyncResult.Failure -> {
                                     syncService.setErrorMessage(res)

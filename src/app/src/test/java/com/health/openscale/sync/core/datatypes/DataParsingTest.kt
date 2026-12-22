@@ -20,6 +20,7 @@ package com.health.openscale.sync.core.datatypes
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -43,6 +44,28 @@ class DataParsingTest {
     @Test fun parseList_emptyArray_isEmpty() = assertTrue(OpenScaleMeasurementValue.parseList("[]").isEmpty())
     @Test fun parseList_objectNotArray_isEmpty() = assertTrue(OpenScaleMeasurementValue.parseList("{\"a\":1}").isEmpty())
     @Test fun parseList_truncatedJson_isEmpty() = assertTrue(OpenScaleMeasurementValue.parseList("[{\"identity\":\"builtin.weight\"").isEmpty())
+
+    @Test
+    fun requiredValuesRejectMalformedOrAmbiguousPayloads() {
+        val invalid = listOf(
+            null, "", "not json", "{}", "[{}]", "[null]", "[] garbage", "[,]",
+            """[{"identity":"builtin.weight","value":"bad"}]""",
+            """[{"identity":"builtin.weight","value":1e100}]""",
+            """[{"identity":"builtin.weight","identity":"builtin.body_fat"}]""",
+            """[{"identity":"builtin.weight"},{"identity":"builtin.weight"}]""",
+            """[{"identity":"builtin.weight"},{"value":1}]"""
+        )
+        for (json in invalid) {
+            try {
+                OpenScaleMeasurementValue.parseRequiredList(json)
+                fail("Expected invalid payload to be rejected: $json")
+            } catch (_: IllegalArgumentException) {
+            }
+        }
+        assertTrue(OpenScaleMeasurementValue.parseRequiredList("[]").isEmpty())
+        val valid = """[{"identity":"builtin.weight","value":80},{"identity":"builtin.comment","text":"ok"}]"""
+        assertEquals(OpenScaleMeasurementValue.parseList(valid), OpenScaleMeasurementValue.parseRequiredList(valid))
+    }
 
     @Test
     fun parseList_validValue_mapsAllFields() {
@@ -71,6 +94,17 @@ class DataParsingTest {
         assertEquals("", v.unit)
         assertNull(v.value)
         assertEquals("waist", v.backendKey())
+    }
+
+    @Test
+    fun clinicalBuiltinKeysCannotShadowLegacyCustomKeys() {
+        listOf("systolic_pressure", "diastolic_pressure", "blood_glucose", "uric_acid", "glucose_meal_context").forEach { key ->
+            val builtin = OpenScaleMeasurementValue("builtin.$key", "", "", false)
+            val custom = OpenScaleMeasurementValue("user.$key", "", "", false)
+            assertEquals("builtin.$key", builtin.backendKey())
+            assertEquals(key, custom.backendKey())
+            assertTrue(builtin.isBuiltin(key))
+        }
     }
 
     // --- fromValues: weight is derived; guards against missing weight / divide-by-zero ----

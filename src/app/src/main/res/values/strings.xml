@@ -28,7 +28,9 @@
     </plurals>
 
 
-    <string name="dashboard_services_header">Services</string>
+    <string name="dashboard_services_header">Services (top syncs first)</string>
+    <string name="sync_order_move_up">Move service up</string>
+    <string name="sync_order_move_down">Move service down</string>
     <string name="dashboard_sync_all_button">Sync all services</string>
     <string name="dashboard_status_all_synced">Everything in sync</string>
     <plurals name="dashboard_status_pending">
@@ -70,6 +72,8 @@
     <string name="sync_service_measurement_deleted_info">%1$s measurement deleted</string>
     <string name="sync_service_measurement_cleared_info">all measurements cleared</string>
     <string name="sync_service_measurement_updated_info">%1$f kg (date: %2$s) measurement updated</string>
+    <string name="sync_service_measurement_inserted_without_weight_info">Measurement inserted (date: %1$s)</string>
+    <string name="sync_service_measurement_updated_without_weight_info">Measurement updated (date: %1$s)</string>
     <string name="sync_service_unknown_error">Unknown error</string>
     <string name="sync_service_api_error">Api error</string>
     <string name="sync_service_invalid_data_error">Measurement contains invalid values</string>
@@ -108,6 +112,21 @@
     <string name="health_connect_request_permissions_button">Request Health Connect permissions</string>
     <string name="health_connect_permission_not_granted">Health Connect permission not granted</string>
     <string name="health_connect_connected_text">Health Connect connection successful</string>
+    <string name="health_connect_clinical_settings">Clinical data settings</string>
+    <string name="health_connect_blood_pressure">Blood pressure</string>
+    <string name="health_connect_blood_glucose">Blood glucose</string>
+    <string name="clinical_glucose_export_only">Blood glucose is exported to Health Connect. Import is not supported.</string>
+    <string name="clinical_glucose_disclosure_write">openScale sync writes your openScale blood glucose measurements and meal context to Health Connect so other health apps can use them.</string>
+    <string name="clinical_glucose_disclosure_read">openScale sync reads blood glucose measurements and meal context from other Health Connect apps and adds them to the selected openScale user.</string>
+    <string name="clinical_glucose_rationale">If blood glucose sync is enabled, blood glucose measurements and their meal context are written to Health Connect.</string>
+    <string name="clinical_pressure_disclosure_write">openScale sync writes blood pressure measurements from openScale to Health Connect so other health apps can use them.</string>
+    <string name="clinical_pressure_disclosure_read">openScale sync reads blood pressure measurements that other apps have written to Health Connect and adds them to the selected openScale user.</string>
+    <string name="clinical_pressure_rationale_write">If blood pressure export is enabled, openScale blood pressure measurements are written to Health Connect.</string>
+    <string name="clinical_pressure_rationale_read">If blood pressure import is enabled, blood pressure measurements from other apps are added to the selected openScale user. Access to older history and background reads for periodic sync are optional.</string>
+    <string name="clinical_pressure_background_permission">To import blood pressure during periodic sync, allow background Health Connect access. Foreground sync works without it.</string>
+    <string name="clinical_pressure_history_permission">Allow access to older Health Connect history to import older blood pressure readings. Recent accessible data can sync without it.</string>
+    <string name="clinical_pressure_disclosure_background">If you also allow background access, periodic sync can read enabled Health Connect data, including blood pressure, while the app is not open.</string>
+    <string name="clinical_users_unavailable">Unable to load openScale users. Check openScale access and reopen this screen.</string>
 
     <string name="mqtt_broker_successful_connected_text">Successfully connected to MQTT broker</string>
     <string name="mqtt_server_name_title">Server name</string>
@@ -186,6 +205,13 @@
     <string name="webhook_auth_header_title">Authorization header (optional)</string>
     <string name="webhook_connected_text">Webhook connection successful</string>
     <string name="webhook_url_empty_error">Webhook URL must not be empty</string>
+    <string name="folder_backup_disclosure">Choose a backup folder through Android. It may be local storage or a cloud provider exposed by an installed app. openScale sync can access only the selected folder. Backups are gzip-compressed and split by user, category, and year.</string>
+    <string name="folder_backup_selected">A backup folder is selected.</string>
+    <string name="folder_backup_not_selected">Choose a backup folder before synchronizing.</string>
+    <string name="folder_backup_choose">Choose backup folder</string>
+    <string name="folder_backup_selection_failed">The selected backup folder could not be opened.</string>
+    <string name="folder_backup_picker_unavailable">The folder picker is unavailable.</string>
+    <string name="folder_backup_write_failed">The backup could not be written to the selected folder.</string>
 
     <string name="rationale_title">How openScale sync uses your Health Connect data</string>
     <string name="rationale_intro">openScale sync connects the openScale app, where your body measurements are recorded, with Health Connect. It keeps no measurements of its own.</string>

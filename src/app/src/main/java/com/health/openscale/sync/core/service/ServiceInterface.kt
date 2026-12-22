@@ -26,6 +26,8 @@ import androidx.core.content.ContextCompat
 import com.health.openscale.sync.core.model.OpenScaleViewModel
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.net.InetAddress
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -68,11 +70,15 @@ import java.util.Locale
 import java.util.TimeZone
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.cancellation.CancellationException
+import kotlin.math.abs
 
 // One lock per backend name, shared across all ServiceInterface instances in this process
 // (SyncService real-time, PeriodicSyncWorker, MainActivity manual sync) so every export-ledger
 // read-modify-write is atomic regardless of which component performs it.
 private val ledgerLocks = ConcurrentHashMap<String, Any>()
+// 同一後端跨實例串行寫入，重試佇列另以實際儲存鍵共用鎖。
+private val exportLocks = ConcurrentHashMap<String, Mutex>()
+private val retryLocks = ConcurrentHashMap<String, Any>()
 
 sealed class SyncResult<out T> {
     data class Success<T>(val data: T) : SyncResult<T>()
@@ -88,13 +94,13 @@ sealed class SyncResult<out T> {
 
 /**
  * One measurement to import INTO openScale from an external source (Phase 4 inbound).
- * [weightKg] is mandatory; [fatPct]/[waterPct]/[musclePct] are convenience fields written via the
- * provider's fixed columns. [valuesJson] (optional) carries an arbitrary generic value set
- * (all types incl. custom) for future-flexible sources, written via the generic provider insert.
+ * [weightKg] may be absent for a generic-only reading. [fatPct]/[waterPct]/[musclePct]
+ * are fixed-column body composition values and require weight. [valuesJson] carries
+ * generic values to the provider.
  */
 data class InboundMeasurement(
     val timeMs: Long,
-    val weightKg: Float,
+    val weightKg: Float?,
     val fatPct: Float? = null,
     val waterPct: Float? = null,
     val musclePct: Float? = null,
@@ -172,9 +178,10 @@ data class PendingOp(
     val userId: Int = 0,
     val dateMs: Long = 0L,
     val username: String = "",
-    val values: List<OpenScaleMeasurementValue> = emptyList()
+    val values: List<OpenScaleMeasurementValue> = emptyList(),
+    val source: String? = null
 ) {
-    fun toMeasurement() = OpenScaleMeasurement.fromValues(id, userId, Date(dateMs), username, values)
+    fun toMeasurement() = OpenScaleMeasurement.fromValues(id, userId, Date(dateMs), username, values, source)
 }
 
 abstract class ServiceInterface (
@@ -196,6 +203,19 @@ abstract class ServiceInterface (
 
     /** Whether this backend can pull data INTO openScale (bidirectional). HealthConnect/Wger = true. */
     open val supportsInbound: Boolean get() = false
+
+    /** Opting in requires the backend to omit the missing-weight sentinel from its payload. */
+    protected open fun supportsWeightlessMeasurement(measurement: OpenScaleMeasurement): Boolean = false
+
+    // 僅分類服務可覆寫；部分欄位無效不等同於整個分類不存在。
+    protected open fun isCategoryAbsent(measurement: OpenScaleMeasurement): Boolean = false
+
+    protected open fun canExportMeasurement(measurement: OpenScaleMeasurement): Boolean =
+        measurement.hasValidWeight() ||
+            (measurement.weight == 0f && measurement.values.none { it.isBuiltin("WEIGHT") } &&
+                supportsWeightlessMeasurement(measurement))
+
+    protected open val skipUnchangedUpdates: Boolean get() = false
 
     /**
      * Whether a measurement imported from this backend goes back to it unchanged. True wherever that
@@ -294,26 +314,10 @@ abstract class ServiceInterface (
             viewModel().setLastSync(Instant.now())
             return FullSyncStats(imported = imported)
         }
-        // Read after the import, so what it just added goes out to this backend as well. Multi-user
-        // backends sync all users; single-user backends only their selected user.
-        val selectedUserId = viewModel().selectedUserId.value
-        val measurements = try {
-            withContext(Dispatchers.IO) {   // blocking openScale reads, the whole history
-                val allUsers = openScaleDataService.getUsers()
-                val users = if (isMultiUser) allUsers else allUsers.filter { it.id == selectedUserId }
-                users.flatMap { openScaleDataService.getMeasurements(it) }
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Timber.e(e, "%s: cannot read openScale -> aborting full sync", viewModel().getName())
-            setErrorMessage(SyncResult.Failure(SyncResult.ErrorType.API_ERROR, null, e))
-            return null
-        }
         // Manual full sync → force, see [reconcile]. Nothing a backend does may reach the click
         // handler as a throw — that is a crash screen, not a sync error (issues #34/#35).
         val result = try {
-            reconcile(measurements, force = true)
+            reconcileFromProvider(force = true)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -338,12 +342,18 @@ abstract class ServiceInterface (
     // — which lets the real-time path detect a moved (re-timed) measurement, and lets reconcile()
     // diff openScale's current state to heal missed inserts/updates/deletes (incl. moves) on
     // push-only backends (MQTT/Webhook/InfluxDB) where a plain re-push can't.
-    private data class LedgerEntry(val hash: Long, val dateMs: Long, val userId: Int)
+    private data class LedgerEntry(
+        val hash: Long,
+        val dateMs: Long,
+        val userId: Int,
+        val oldRecordDeleted: Boolean = false
+    )
     private val ledgerPrefs by lazy {
         context.getSharedPreferences("export_ledger_${viewModel().getName()}", Context.MODE_PRIVATE)
     }
     private val ledgerMapType = object : TypeToken<MutableMap<Int, LedgerEntry>>() {}.type
     private val ledgerLock: Any get() = ledgerLocks.getOrPut(viewModel().getName()) { Any() }
+    private val exportLock: Mutex get() = exportLocks.getOrPut(viewModel().getName()) { Mutex() }
 
     // The parsed ledger, reused for as long as the stored JSON is the very string it came from.
     // SharedPreferences hands back the instance it holds, so an unchanged ledger is recognised in
@@ -382,6 +392,10 @@ abstract class ServiceInterface (
     private fun ledgerRecord(id: Int, m: OpenScaleMeasurement) = synchronized(ledgerLock) {
         val l = ledgerLoad(); l[id] = LedgerEntry(contentHash(m), m.date.time, m.userId); ledgerStore(l)
     }
+    private fun ledgerMarkOldRecordDeleted(id: Int) = synchronized(ledgerLock) {
+        val l = ledgerLoad()
+        l[id]?.let { l[id] = it.copy(oldRecordDeleted = true); ledgerStore(l) }
+    }
     /** [ledgerRecord] for a whole batch in one read-modify-write: per item it re-parses and
      *  rewrites the entire ledger, which on a full sync of a long history is quadratic. */
     private fun ledgerRecordAll(ms: List<OpenScaleMeasurement>) {
@@ -404,8 +418,12 @@ abstract class ServiceInterface (
     /** Value fingerprint (weight/fat/water/muscle + generic values) to detect content edits. The
      *  timestamp is deliberately NOT part of it — a time change is detected separately (ledger
      *  dateMs vs current) and handled as a move, since backends key records by (user, time). */
-    private fun contentHash(m: OpenScaleMeasurement): Long =
-        listOf(m.weight, m.body_fat, m.water, m.muscle, m.values).hashCode().toLong()
+    // 分類服務可只比較自己同步的欄位，避免其他類別變更造成誤回寫。
+    protected open fun fingerprintMeasurement(measurement: OpenScaleMeasurement): OpenScaleMeasurement = measurement
+
+    private fun contentHash(m: OpenScaleMeasurement): Long = fingerprintMeasurement(m).let {
+        listOf(it.weight, it.body_fat, it.water, it.muscle, it.values).hashCode().toLong()
+    }
 
     /**
      * Diffs [current] (the authoritative openScale measurements for this backend's users) against
@@ -429,6 +447,48 @@ abstract class ServiceInterface (
      * queue entry, and not a failure for the run as a whole.
      */
     suspend fun reconcile(current: List<OpenScaleMeasurement>, force: Boolean = false): SyncResult<ReconcileStats> {
+        val observedLedger = ledgerSnapshot()
+        return exportLock.withLock {
+            if (ledgerSnapshot() != observedLedger) {
+                SyncResult.Failure(SyncResult.ErrorType.API_ERROR, "Export state changed; a fresh snapshot is required")
+            } else {
+                reconcileLocked(current, force)
+            }
+        }
+    }
+
+    // 鎖內重新讀取快照，避免等待其他同步操作時使用過期資料。
+    suspend fun reconcileFromProvider(force: Boolean = false): SyncResult<ReconcileStats> =
+        exportLock.withLock {
+            if (!::openScaleDataService.isInitialized) {
+                return@withLock SyncResult.Failure(SyncResult.ErrorType.API_ERROR, "openScale provider unavailable")
+            }
+            val selectedUserId = viewModel().selectedUserId.value
+            val current = try {
+                withContext(Dispatchers.IO) {
+                    val users = openScaleDataService.getUsers()
+                    val scopedUsers = if (isMultiUser) users else {
+                        val selected = users.singleOrNull { it.id == selectedUserId }
+                            ?: throw IllegalStateException("Selected openScale user is unavailable")
+                        listOf(selected)
+                    }
+                    scopedUsers
+                        .flatMap { openScaleDataService.getMeasurements(it) }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Timber.e(e, "%s: cannot read openScale -> aborting reconcile", viewModel().getName())
+                return@withLock SyncResult.Failure(SyncResult.ErrorType.API_ERROR, null, e)
+            }
+            reconcileLocked(current, force, if (isMultiUser) null else selectedUserId)
+        }
+
+    private suspend fun reconcileLocked(
+        current: List<OpenScaleMeasurement>,
+        force: Boolean,
+        scopedUserId: Int? = null
+    ): SyncResult<ReconcileStats> {
         val ledger = ledgerSnapshot()                       // read-only classification base
         val currentIds = current.mapTo(HashSet()) { it.id }
         val changedUsers = HashSet<Int>()                   // userIds with an applied insert/update/move/delete
@@ -442,15 +502,19 @@ abstract class ServiceInterface (
         val inserts = ArrayList<OpenScaleMeasurement>()
         val updates = ArrayList<OpenScaleMeasurement>()
         val moves = ArrayList<Pair<OpenScaleMeasurement, LedgerEntry>>()
+        val absentCategories = ArrayList<OpenScaleMeasurement>()
         var unchanged = 0
-        var skippedNoWeight = 0
+        var skippedUnsupported = 0
         for (m in current) {
+            if (isCategoryAbsent(m)) {
+                if (ledger.containsKey(m.id)) absentCategories += m else unchanged++
+                continue
+            }
             // Its id stays in currentIds above, so the skip is NOT read as a deletion — openScale
             // still holds the row, we just cannot put it on the wire.
-            if (!m.hasValidWeight()) {
-                Timber.w("%s: skipping measurement id=%d (no usable weight: %s)",
-                    viewModel().getName(), m.id, m.weight)
-                skippedNoWeight++
+            if (!canExportMeasurement(m)) {
+                Timber.w("%s: skipping unsupported measurement id=%d", viewModel().getName(), m.id)
+                skippedUnsupported++
                 continue
             }
             // Imported from this very backend: nothing of ours to send. Also stays in currentIds,
@@ -463,6 +527,7 @@ abstract class ServiceInterface (
             when {
                 prev == null -> inserts += m
                 prev.dateMs != m.date.time -> moves += (m to prev)
+                prev.oldRecordDeleted -> inserts += m
                 force || prev.hash != contentHash(m) -> updates += m
                 else -> unchanged++
             }
@@ -477,14 +542,42 @@ abstract class ServiceInterface (
         var insertedOk = 0
         var updatedOk = 0
         var deletedOk = 0
-        var skipped = skippedNoWeight
+        var skipped = skippedUnsupported
 
-        // Moved measurements: remove the stale record at the OLD timestamp (best-effort, via the raw
-        // delete so a since-gone record doesn't pollute the retry queue), then insert at the new one.
-        // submit() records the new ledger entry on success.
-        for ((m, prev) in moves) {
-            runCatching { delete(prev.userId, Date(prev.dateMs)) }
-            when (val r = submit(pendingOp("insert", m))) {
+        for (m in absentCategories) {
+            val before = ledgerEntry(m.id)
+            when (val r = submitLocked(pendingOp("update", m))) {
+                is SyncResult.Success -> {
+                    val after = ledgerEntry(m.id)
+                    when {
+                        before?.oldRecordDeleted == true && after == null -> unchanged++
+                        before != null && after == null -> {
+                            deletedOk++
+                            changedUsers += before.userId
+                        }
+                        before?.oldRecordDeleted == true && after != null -> {
+                            insertedOk++
+                            changedUsers += m.userId
+                        }
+                        before != null && after != null && before.dateMs != after.dateMs -> {
+                            movedOk++
+                            changedUsers += m.userId
+                        }
+                        after != before -> {
+                            updatedOk++
+                            changedUsers += m.userId
+                        }
+                        else -> unchanged++
+                    }
+                }
+                is SyncResult.Failure ->
+                    if (r.errorType == SyncResult.ErrorType.INVALID_DATA) skipped++ else failure = r
+            }
+        }
+
+        // 舊紀錄確認刪除後才寫入新時間，失敗時保留狀態供重試。
+        for ((m, _) in moves) {
+            when (val r = submitLocked(pendingOp("update", m))) {
                 is SyncResult.Success -> movedOk++
                 is SyncResult.Failure ->
                     if (r.errorType == SyncResult.ErrorType.INVALID_DATA) skipped++ else failure = r
@@ -522,9 +615,9 @@ abstract class ServiceInterface (
         // Deletes: ids we exported before but openScale no longer has. Per item — the protocols
         // don't batch deletes, and reconcile deletes are rare. submit() forgets them on success.
         for ((id, e) in ledger) {
-            if (id !in currentIds) {
+            if (id !in currentIds && (scopedUserId == null || e.userId == scopedUserId)) {
                 changedUsers += e.userId
-                when (val r = submit(PendingOp("delete", id = id, userId = e.userId, dateMs = e.dateMs))) {
+                when (val r = submitLocked(PendingOp("delete", id = id, userId = e.userId, dateMs = e.dateMs))) {
                     is SyncResult.Success -> deletedOk++
                     is SyncResult.Failure ->
                         if (r.errorType == SyncResult.ErrorType.INVALID_DATA) skipped++ else failure = r
@@ -535,10 +628,17 @@ abstract class ServiceInterface (
         // Post-reconcile snapshot hook (push backends refresh a retained per-user history). A forced
         // (manual) run refreshes every present user; otherwise only users that actually changed —
         // so the periodic worker doesn't rewrite unchanged snapshots every run. Best-effort.
-        val snapshotUsers = if (force) current.mapTo(HashSet()) { it.userId } else changedUsers
+        val snapshotUsers = if (force || reconcileAllSnapshotUsers) current.mapTo(HashSet()) { it.userId } else changedUsers
         if (snapshotUsers.isNotEmpty()) {
-            runCatching { onReconciled(current.filterNot { isImported(it) }, snapshotUsers) }
-                .onFailure { Timber.w(it, "onReconciled hook failed") }
+            val postResult = try {
+                onReconciled(current.filter { !isCategoryAbsent(it) && canExportMeasurement(it) && !isImported(it) }, snapshotUsers)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Timber.w(e, "onReconciled hook failed")
+                postReconcileFailure(e)
+            }
+            if (postResult is SyncResult.Failure) failure = postResult
         }
 
         return failure ?: SyncResult.Success(
@@ -550,11 +650,18 @@ abstract class ServiceInterface (
     }
 
     /**
-     * Called at the end of [reconcile] with openScale's FULL current set and the userIds whose data
+     * Called at the end of [reconcile] with the exportable current set and the userIds whose data
      * changed (or all present users when forced). Push backends override this to (re)publish a
      * retained full-history snapshot per user. Best-effort: a thrown error is logged, not propagated.
      */
-    protected open suspend fun onReconciled(current: List<OpenScaleMeasurement>, changedUserIds: Set<Int>) {}
+    protected open val reconcileAllSnapshotUsers: Boolean get() = false
+
+    protected open suspend fun onReconciled(
+        current: List<OpenScaleMeasurement>,
+        changedUserIds: Set<Int>
+    ): SyncResult<Unit> = SyncResult.Success(Unit)
+
+    protected open fun postReconcileFailure(error: Exception): SyncResult<Unit> = SyncResult.Success(Unit)
 
     // --- Inbound origin (issue #51) -------------------------------------------------------
     // Per-backend fingerprint of each measurement runInbound took FROM this backend, keyed
@@ -572,13 +679,14 @@ abstract class ServiceInterface (
     }
 
     private fun originKey(userId: Int, timeMs: Long) = "$userId:$timeMs"
+    private fun partialOriginKey(userId: Int, timeMs: Long) = "partial:${originKey(userId, timeMs)}"
 
     /**
      * The measured values of [m] — not the derived ones: openScale recalculates BMI and the like on
      * its own (also for imported measurements), and such a recalculation is not an edit.
      */
     private fun fingerprint(m: OpenScaleMeasurement): Long =
-        m.values.filterNot { it.isDerived }
+        fingerprintMeasurement(m).values.filterNot { it.isDerived }
             .map { "${it.identity}=${it.value}=${it.text}" }
             .sorted().hashCode().toLong()
 
@@ -587,24 +695,33 @@ abstract class ServiceInterface (
      * next import brings in everything this backend has again.
      */
     fun forgetImports(userId: Int) = originPrefs.edit {
-        originPrefs.all.keys.filter { it.startsWith("$userId:") }.forEach { remove(it) }
+        originPrefs.all.keys.filter {
+            it.startsWith("$userId:") || it.startsWith("partial:$userId:")
+        }.forEach { remove(it) }
     }
 
     /** Imported from this backend and changed by the user since. */
     private fun isEditedImport(m: OpenScaleMeasurement): Boolean {
         val key = originKey(m.userId, m.date.time)
+        val partialKey = partialOriginKey(m.userId, m.date.time)
+        if (originPrefs.contains(partialKey)) return originPrefs.getLong(partialKey, 0L) != fingerprint(m)
         return originPrefs.contains(key) && originPrefs.getLong(key, 0L) != fingerprint(m)
     }
+
+    protected open fun hasDurableImportOrigin(m: OpenScaleMeasurement): Boolean =
+        m.source == "provider:${context.packageName}/${viewModel().getName()}"
 
     /** Imported from this backend and still unchanged since — the source's, not ours to send. */
     private fun isImported(m: OpenScaleMeasurement): Boolean {
         if (exportsUnchangedImports) return false
         val key = originKey(m.userId, m.date.time)
+        val partialKey = partialOriginKey(m.userId, m.date.time)
+        if (originPrefs.contains(partialKey)) return originPrefs.getLong(partialKey, 0L) == fingerprint(m)
         if (originPrefs.contains(key)) return originPrefs.getLong(key, 0L) == fingerprint(m)
         // No fingerprint (this app reinstalled or its data cleared): openScale still records that
         // this backend imported it. Whether the user edited it since can no longer be told, so it
         // stays home rather than land as a copy next to the source's record.
-        return m.source == "provider:${context.packageName}/${viewModel().getName()}"
+        return hasDurableImportOrigin(m)
     }
 
     // --- Inbound (Phase 4: external source → openScale) ---------------------------------
@@ -638,20 +755,45 @@ abstract class ServiceInterface (
         return try {
             // Import all accessible history; each source enforces its own access restrictions.
             val since = Instant.EPOCH.toEpochMilli()
-            // updateMeasurement() always writes weight, unlike the null-guarded fat/water/muscle —
-            // so a 0 here would overwrite openScale's own good value instead of just a mirror's.
             val (items, rejected) = readInbound(userId, since)
-                .partition { it.weightKg.isFinite() && it.weightKg > 0f }
+                .partition { item ->
+                    val weight = item.weightKg
+                    if (weight != null) weight.isFinite() && weight > 0f
+                    else item.fatPct == null && item.waterPct == null && item.musclePct == null &&
+                        OpenScaleMeasurementValue.parseList(item.valuesJson).any { it.value != null || it.text != null }
+                }
             if (rejected.isNotEmpty()) {
-                Timber.w("%s: dropping %d inbound reading(s) without a usable weight (first: %s)",
+                Timber.w("%s: dropping %d invalid inbound reading(s) (first weight: %s)",
                     viewModel().getName(), rejected.size, rejected.first().weightKg)
             }
             if (items.isEmpty()) return SyncResult.Success(InboundStats())
+            val incompatible = if (items.any { it.weightKg == null }) {
+                val apiVersion = try {
+                    withContext(Dispatchers.IO) { openScaleDataService.getApiVersion() }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Timber.w(e, "Could not determine openScale provider API version")
+                    null
+                }
+                apiVersion == null || apiVersion < OpenScaleDataProvider.WEIGHTLESS_INSERT_API_VERSION
+            } else false
 
             // Every openScale call below is a blocking binder round trip, one per reading on a first
             // import of the whole history — off the main thread, or the run is an ANR. Only openScale
             // and preferences are touched in here, nothing that has to stay on the caller's thread.
-            withContext(Dispatchers.IO) { writeInbound(userId, items) }
+            val supported = if (incompatible) items.filter { it.weightKg != null } else items
+            val result = if (supported.isEmpty()) SyncResult.Success(InboundStats())
+                else withContext(Dispatchers.IO) { writeInbound(userId, supported) }
+            if (result is SyncResult.Failure) return result
+            if (incompatible) SyncResult.Failure(
+                SyncResult.ErrorType.API_ERROR,
+                "Weightless import requires openScale provider API 5 or newer"
+            ) else result
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: SecurityException) {
+            SyncResult.Failure(SyncResult.ErrorType.PERMISSION_DENIED, e.message, e)
         } catch (e: Exception) {
             SyncResult.Failure(SyncResult.ErrorType.UNKNOWN_ERROR, null, e)
         }
@@ -671,44 +813,110 @@ abstract class ServiceInterface (
         val exportedSeconds = ledgerSnapshot().values.groupBy({ it.userId }, { it.dateMs / 1000 })
             .mapValues { it.value.toHashSet() }
 
-        var updated = 0
-        val attempted = HashMap<Int, MutableList<Long>>()
-        val leftAlone = HashSet<String>()
+        data class Attempt(val reading: InboundMeasurement, val inserted: Boolean, val changed: Boolean)
+        val attempted = HashMap<Int, MutableList<Attempt>>()
+        val duplicateKeys = items.groupBy { originKey(it.userId ?: userId, it.timeMs) }
+            .filterValues { readings -> readings.size > 1 && readings.any { it.weightKg == null } }.keys
+        var collision = false
+        var writeFailed = false
         for (m in items) {
             val target = m.userId ?: userId
             val key = originKey(target, m.timeMs)
             val existing = measurementsOf(target)[m.timeMs]
+            val conflictsWithExisting = m.weightKg == null && existing != null &&
+                existing.source != "provider:${context.packageName}/${viewModel().getName()}" &&
+                OpenScaleMeasurementValue.parseList(m.valuesJson).any { incoming ->
+                    existing.values.firstOrNull { it.identity == incoming.identity }?.let {
+                        it.value != incoming.value || it.text != incoming.text
+                    } ?: false
+                }
             when {
+                key in duplicateKeys || conflictsWithExisting -> {
+                    Timber.w("%s: conflicting inbound readings for user=%d at %d", viewModel().getName(), target, m.timeMs)
+                    collision = true
+                }
                 // The source sends its reading again on every run; it must not undo what the user
                 // did with it here: an edit, or deleting it.
-                existing != null && isEditedImport(existing) -> leftAlone += key
-                existing == null && originPrefs.contains(key) -> leftAlone += key
-                existing == null && m.timeMs / 1000 in exportedSeconds[target].orEmpty() -> leftAlone += key
-                existing != null -> if (openScaleDataService.updateMeasurement(
-                        target, m.timeMs, m.weightKg, m.fatPct, m.waterPct, m.musclePct, m.valuesJson)
-                ) updated++
-                else -> if (openScaleDataService.insertMeasurement(
+                existing != null && isEditedImport(existing) -> Unit
+                existing == null && (originPrefs.contains(key) || originPrefs.contains(partialOriginKey(target, m.timeMs))) -> Unit
+                existing == null && m.timeMs / 1000 in exportedSeconds[target].orEmpty() -> Unit
+                existing != null -> {
+                    val changed = openScaleDataService.updateMeasurement(
                         target, m.timeMs, m.weightKg, m.fatPct, m.waterPct, m.musclePct, m.valuesJson,
-                        source = viewModel().getName())
-                ) attempted.getOrPut(target) { mutableListOf() } += m.timeMs
-            }
-        }
-
-        // Confirm the inserts against openScale instead of trusting "the call did not throw", and
-        // fingerprint what openScale now holds for every reading taken from this backend.
-        var imported = 0
-        for (target in items.mapTo(HashSet()) { it.userId ?: userId }) {
-            val now = openScaleDataService.getMeasurements(OpenScaleUser(target, "")).associateBy { it.date.time }
-            imported += attempted[target].orEmpty().count { it in now }
-            originPrefs.edit {
-                items.filter { (it.userId ?: userId) == target }.forEach { r ->
-                    val key = originKey(target, r.timeMs)
-                    if (key !in leftAlone) now[r.timeMs]?.let { putLong(key, fingerprint(it)) }
+                        source = viewModel().getName()
+                    )
+                    attempted.getOrPut(target) { mutableListOf() } += Attempt(m, inserted = false, changed = changed)
+                }
+                else -> {
+                    if (openScaleDataService.insertMeasurement(
+                            target, m.timeMs, m.weightKg, m.fatPct, m.waterPct, m.musclePct, m.valuesJson,
+                            source = viewModel().getName())
+                    ) attempted.getOrPut(target) { mutableListOf() } += Attempt(m, inserted = true, changed = true)
+                    else writeFailed = true
                 }
             }
         }
 
-        return SyncResult.Success(InboundStats(imported, updated))
+        // 逐一確認所有欄位確實寫入，才能計數並記錄來源，避免部分寫入後無法重試。
+        var imported = 0
+        var updated = 0
+        for ((target, writes) in attempted) {
+            val now = openScaleDataService.getMeasurements(OpenScaleUser(target, "")).associateBy { it.date.time }
+            originPrefs.edit {
+                writes.forEach { attempt ->
+                    val saved = now[attempt.reading.timeMs]
+                    val wrongSource = attempt.inserted && attempt.reading.weightKg == null &&
+                        saved?.source != "provider:${context.packageName}/${viewModel().getName()}"
+                    if (saved == null || wrongSource || !inboundMatches(saved, attempt.reading)) {
+                        writeFailed = true
+                        if (saved != null && !wrongSource && (attempt.inserted || attempt.changed)) {
+                            putLong(partialOriginKey(target, attempt.reading.timeMs), fingerprint(saved))
+                        }
+                    } else {
+                        if (attempt.inserted) imported++ else if (attempt.changed) updated++
+                        val key = originKey(target, attempt.reading.timeMs)
+                        val unchangedForeignClinical = attempt.reading.weightKg == null && !attempt.inserted &&
+                            !attempt.changed && !originPrefs.contains(key) &&
+                            saved.source != "provider:${context.packageName}/${viewModel().getName()}"
+                        if (!unchangedForeignClinical) putLong(key, fingerprint(saved))
+                        remove(partialOriginKey(target, attempt.reading.timeMs))
+                    }
+                }
+            }
+        }
+
+        return when {
+            writeFailed -> SyncResult.Failure(SyncResult.ErrorType.API_ERROR, "Could not confirm all inbound writes")
+            collision -> SyncResult.Failure(
+                SyncResult.ErrorType.INVALID_DATA, "Conflicting inbound readings share a timestamp"
+            )
+            else -> SyncResult.Success(InboundStats(imported, updated))
+        }
+    }
+
+    private fun inboundMatches(existing: OpenScaleMeasurement, incoming: InboundMeasurement): Boolean {
+        fun matches(actual: Float?, expected: Float?): Boolean =
+            expected == null || (actual != null && actual.isFinite() && expected.isFinite() &&
+                abs(actual - expected) <= maxOf(0.0001f, abs(expected) * 0.00001f))
+
+        if (!matches(existing.weight, incoming.weightKg) ||
+            !matches(existing.body_fat, incoming.fatPct) ||
+            !matches(existing.water, incoming.waterPct) ||
+            !matches(existing.muscle, incoming.musclePct)) return false
+
+        val fixed = buildSet {
+            if (incoming.weightKg != null) add("builtin.weight")
+            if (incoming.fatPct != null) add("builtin.body_fat")
+            if (incoming.waterPct != null) add("builtin.water")
+            if (incoming.musclePct != null) add("builtin.muscle")
+        }
+        return OpenScaleMeasurementValue.parseList(incoming.valuesJson).all { value ->
+            if (value.identity in fixed) true else {
+                existing.values.firstOrNull { it.identity == value.identity }?.let {
+                    matches(it.value, value.value) && (value.text == null || it.text == value.text)
+                } ?: false
+            }
+        }
     }
 
     // Raw single-item primitives implemented by concrete backends: just the guard + wire call,
@@ -718,7 +926,20 @@ abstract class ServiceInterface (
     protected abstract suspend fun insert(measurement: OpenScaleMeasurement) : SyncResult<Unit>
     protected abstract suspend fun update(measurement: OpenScaleMeasurement) : SyncResult<Unit>
     protected abstract suspend fun delete(userId: Int, date: Date) : SyncResult<Unit>
+    protected open suspend fun deleteMeasurement(measurementId: Int, userId: Int, date: Date): SyncResult<Unit> =
+        delete(userId, date)
     protected abstract suspend fun clear(userId: Int) : SyncResult<Unit>
+
+    protected suspend fun clearExportedUser(userId: Int): SyncResult<Unit> {
+        for ((id, entry) in ledgerSnapshot().filterValues { it.userId == userId }) {
+            if (!entry.oldRecordDeleted) {
+                val result = deleteMeasurement(id, userId, Date(entry.dateMs))
+                if (result is SyncResult.Failure) return result
+            }
+            ledgerForget(id)
+        }
+        return SyncResult.Success(Unit)
+    }
 
     // Bulk apply for mass sync (reconcile / initial export). The DEFAULT just loops the single-item
     // op and reports per-item success — so a backend that implements only the single primitives gets
@@ -814,15 +1035,17 @@ abstract class ServiceInterface (
      * remember the measurement as outstanding so the next init() re-derives and replays it.
      * reconcile() routes its deletes through here too.
      */
-    suspend fun submit(op: PendingOp): SyncResult<Unit> {
+    suspend fun submit(op: PendingOp): SyncResult<Unit> = exportLock.withLock { submitLocked(op) }
+
+    private suspend fun submitLocked(op: PendingOp): SyncResult<Unit> {
         // reconcile()'s gate, for the real-time path. INVALID_DATA keeps it out of the ledger and
         // the queue, so correcting the measurement in openScale is enough to get it synced.
         if (op.type == "insert" || op.type == "update") {
             val m = op.toMeasurement()
-            if (!m.hasValidWeight()) {
-                Timber.w("%s: refusing %s of measurement id=%d (no usable weight: %s)",
-                    viewModel().getName(), op.type, op.id, m.weight)
-                return SyncResult.Failure(SyncResult.ErrorType.INVALID_DATA, "measurement has no usable weight")
+            if (!isCategoryAbsent(m) && !canExportMeasurement(m)) {
+                Timber.w("%s: refusing %s of unsupported measurement id=%d",
+                    viewModel().getName(), op.type, op.id)
+                return SyncResult.Failure(SyncResult.ErrorType.INVALID_DATA, "measurement is not supported by this backend")
             }
         }
         val result = dispatch(op)
@@ -843,12 +1066,48 @@ abstract class ServiceInterface (
      * (issues #34 and #35).
      */
     private suspend fun dispatch(op: PendingOp): SyncResult<Unit> = try {
-        dispatchOp(op)
+        if ((op.type == "insert" || op.type == "update") && isCategoryAbsent(op.toMeasurement())) {
+            dispatchAbsentCategory(op)
+        } else if ((op.type == "insert" || op.type == "update") && !canExportMeasurement(op.toMeasurement())) {
+            SyncResult.Failure(SyncResult.ErrorType.INVALID_DATA, "measurement is not supported by this backend")
+        } else {
+            dispatchOp(op)
+        }
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
         Timber.e(e, "%s.%s() threw", viewModel().getName(), op.type)
         SyncResult.Failure(SyncResult.ErrorType.UNKNOWN_ERROR, null, e)
+    }
+
+    private suspend fun dispatchAbsentCategory(op: PendingOp): SyncResult<Unit> {
+        val previous = ledgerEntry(op.id) ?: return SyncResult.Success(Unit)
+        if (!::openScaleDataService.isInitialized) {
+            return SyncResult.Failure(SyncResult.ErrorType.API_ERROR, "openScale provider unavailable")
+        }
+        val latest = withContext(Dispatchers.IO) {
+            val version = openScaleDataService.getApiVersion()
+            if (version == null || version < OpenScaleDataProvider.COMPLETE_SNAPSHOT_API_VERSION) {
+                throw IllegalStateException("openScale does not support complete measurement snapshots")
+            }
+            val matches = openScaleDataService.getUsers()
+                .flatMap { openScaleDataService.getMeasurements(it) }
+                .filter { it.id == op.id }
+            check(matches.size <= 1) { "Measurement ID appears under multiple users" }
+            matches.singleOrNull()
+        }
+        if (latest != null && latest.userId != previous.userId) {
+            return SyncResult.Failure(SyncResult.ErrorType.API_ERROR, "Measurement changed user")
+        }
+        if (ledgerEntry(op.id) != previous) {
+            return SyncResult.Failure(SyncResult.ErrorType.API_ERROR, "Export state changed during snapshot read")
+        }
+        if (latest != null && !isCategoryAbsent(latest)) {
+            if (!previous.oldRecordDeleted && previous.dateMs == latest.date.time &&
+                previous.hash == contentHash(latest)) return SyncResult.Success(Unit)
+            return dispatch(pendingOp("update", latest))
+        }
+        return dispatchWire(PendingOp("delete", op.id, previous.userId, previous.dateMs))
     }
 
     /**
@@ -874,14 +1133,25 @@ abstract class ServiceInterface (
         "update" -> op.toMeasurement().let { m ->
             val prev = ledgerEntry(op.id)
             if (prev != null && prev.dateMs != op.dateMs) {
-                runCatching { delete(prev.userId, Date(prev.dateMs)) }   // stale record at the old time
+                val removed = if (prev.oldRecordDeleted) SyncResult.Success(Unit)
+                    else deleteMeasurement(op.id, prev.userId, Date(prev.dateMs))
+                if (removed is SyncResult.Failure) removed else {
+                    if (!prev.oldRecordDeleted) ledgerMarkOldRecordDeleted(op.id)
+                    insert(m).also { if (it is SyncResult.Success) ledgerRecord(op.id, m) }
+                }
+            } else if (prev?.oldRecordDeleted == true) {
                 insert(m).also { if (it is SyncResult.Success) ledgerRecord(op.id, m) }
+            } else if (skipUnchangedUpdates && prev != null && prev.userId == m.userId && prev.hash == contentHash(m)) {
+                SyncResult.Success(Unit)
             } else {
                 update(m).also { if (it is SyncResult.Success) ledgerRecord(op.id, m) }
             }
         }
-        "delete" -> delete(op.userId, Date(op.dateMs)).also {
-            if (it is SyncResult.Success) ledgerForget(op.id)
+        "delete" -> {
+            val prev = ledgerEntry(op.id)
+            val removed = if (prev?.oldRecordDeleted == true) SyncResult.Success(Unit)
+                else deleteMeasurement(op.id, prev?.userId ?: op.userId, Date(prev?.dateMs ?: op.dateMs))
+            removed.also { if (it is SyncResult.Success) ledgerForget(op.id) }
         }
         "clear"  -> clear(op.userId).also { if (it is SyncResult.Success) ledgerClearUser(op.userId) }
         else     -> SyncResult.Success(Unit)
@@ -898,7 +1168,10 @@ abstract class ServiceInterface (
      * means the backend is down, not that these measurements are bad, and hammering it costs battery
      * for nothing. Whatever was not processed simply stays outstanding.
      */
-    private suspend fun drainQueue() {
+    private suspend fun drainQueue() = exportLock.withLock { drainQueueLocked() }
+
+    private suspend fun drainQueueLocked() {
+        if (!exportEnabled()) return
         val dirty = dirtyLoad()
         if (dirty.isEmpty()) return
 
@@ -946,13 +1219,22 @@ abstract class ServiceInterface (
                 continue
             }
 
-            if (dispatch(op) is SyncResult.Success) {
-                dirtyForget(id)
-                consecutiveFailures = 0
-            } else if (++consecutiveFailures >= DRAIN_FAILURE_LIMIT) {
-                Timber.w("%s: %d consecutive failures -> backend looks down, stopping this drain",
-                    viewModel().getName(), consecutiveFailures)
-                break
+            when (val result = dispatch(op)) {
+                is SyncResult.Success -> {
+                    dirtyForget(id)
+                    consecutiveFailures = 0
+                }
+                is SyncResult.Failure -> {
+                    if (result.errorType == SyncResult.ErrorType.INVALID_DATA) {
+                        Timber.w("%s: dropping unexportable pending measurement id=%d", viewModel().getName(), id)
+                        dirtyForget(id)
+                        consecutiveFailures = 0
+                    } else if (++consecutiveFailures >= DRAIN_FAILURE_LIMIT) {
+                        Timber.w("%s: %d consecutive failures -> backend looks down, stopping this drain",
+                            viewModel().getName(), consecutiveFailures)
+                        break
+                    }
+                }
             }
         }
     }
@@ -969,20 +1251,20 @@ abstract class ServiceInterface (
     private val retryPrefs by lazy {
         context.getSharedPreferences("retry_queue_$retryQueueKey", Context.MODE_PRIVATE)
     }
+    private val retryLock: Any get() = retryLocks.getOrPut(retryQueueKey) { Any() }
     private val retryGson = Gson()
     private val dirtyMapType = object : TypeToken<MutableMap<Int, Int>>() {}.type
     private val legacyQueueType = object : TypeToken<List<PendingOp>>() {}.type
 
     fun pendingOp(type: String, m: OpenScaleMeasurement) =
-        PendingOp(type, m.id, m.userId, m.date.time, m.username, m.values)
+        PendingOp(type, m.id, m.userId, m.date.time, m.username, m.values, m.source)
 
     /**
      * The outstanding ids, upgrading a queue written by an older version on first read: its ops
      * collapse to the ids they mentioned, which is all the new drain needs (and it heals a backlog
      * that the old head-of-line-blocking drain could never work off).
      */
-    @Synchronized
-    private fun dirtyLoad(): MutableMap<Int, Int> {
+    private fun dirtyLoad(): MutableMap<Int, Int> = synchronized(retryLock) {
         val json = retryPrefs.getString(DIRTY_KEY, null)
         val map: MutableMap<Int, Int> = if (json == null) LinkedHashMap() else
             runCatching { retryGson.fromJson<MutableMap<Int, Int>>(json, dirtyMapType) ?: LinkedHashMap() }
@@ -998,15 +1280,13 @@ abstract class ServiceInterface (
                 putString(DIRTY_KEY, retryGson.toJson(map))
             }
         }
-        return map
+        map
     }
 
-    @Synchronized
     private fun dirtyStore(map: Map<Int, Int>) =
-        retryPrefs.edit { putString(DIRTY_KEY, retryGson.toJson(map)) }
+        synchronized(retryLock) { retryPrefs.edit { putString(DIRTY_KEY, retryGson.toJson(map)) } }
 
     /** Remember [op]'s measurement as outstanding. */
-    @Synchronized
     private fun dirtyMark(op: PendingOp) {
         // A failed clear leaves every measurement we ever exported for that user outstanding; the
         // ledger knows which those are, and they re-derive as deletes on the next drain.
@@ -1017,8 +1297,7 @@ abstract class ServiceInterface (
         if (ids.isNotEmpty()) dirtyMark(ids, op.userId)
     }
 
-    @Synchronized
-    private fun dirtyMark(ids: Set<Int>, userId: Int) {
+    private fun dirtyMark(ids: Set<Int>, userId: Int) = synchronized(retryLock) {
         val map = dirtyLoad()
         ids.forEach { map[it] = userId }
         // Past the cap the export ledger takes over: reconcile() re-derives anything dropped here
@@ -1027,8 +1306,7 @@ abstract class ServiceInterface (
         dirtyStore(map)
     }
 
-    @Synchronized
-    private fun dirtyForget(id: Int) {
+    private fun dirtyForget(id: Int) = synchronized(retryLock) {
         val map = dirtyLoad()
         if (map.remove(id) != null) dirtyStore(map)
     }

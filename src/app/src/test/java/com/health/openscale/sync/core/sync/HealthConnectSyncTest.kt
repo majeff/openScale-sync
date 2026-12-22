@@ -27,6 +27,8 @@ import androidx.health.connect.client.records.BasalMetabolicRateRecord
 import androidx.health.connect.client.records.BodyFatRecord
 import androidx.health.connect.client.records.BodyWaterMassRecord
 import androidx.health.connect.client.records.BoneMassRecord
+import androidx.health.connect.client.records.BloodGlucoseRecord
+import androidx.health.connect.client.records.BloodPressureRecord
 import androidx.health.connect.client.records.LeanBodyMassRecord
 import androidx.health.connect.client.records.Record
 import androidx.health.connect.client.records.WeightRecord
@@ -76,6 +78,9 @@ class HealthConnectSyncTest {
         val written = mutableListOf<List<Record>>()
         /** Every (recordType, timeRangeFilter) a delete was issued for. */
         val deleted = mutableListOf<Pair<KClass<out Record>, TimeRangeFilter>>()
+        val deletedClientIds = mutableListOf<Pair<KClass<out Record>, List<String>>>()
+        var clientIdDeleteFailure: Exception? = null
+        var deleteOwnedPackage: String? = null
 
         /** What a read returns, per record type. Only the inbound tests fill this. */
         val stored = mutableListOf<Record>()
@@ -84,11 +89,13 @@ class HealthConnectSyncTest {
         var finalPageToken: String? = null
         var failingPageToken: String? = null
         var historyAvailable = true
+        var backgroundAvailable = false
         var featureQueryThrows = false
         var grantedPermissions = emptySet<String>()
 
         // The platform populates dataOrigin on reads; public Metadata factories cannot set it.
-        fun metadataFrom(pkg: String): Metadata = Metadata.manualEntry().also {
+        fun metadataFrom(pkg: String, clientId: String? = null): Metadata =
+            (if (clientId == null) Metadata.manualEntry() else Metadata.manualEntry(clientRecordId = clientId)).also {
             Metadata::class.java.getDeclaredField("dataOrigin").apply { isAccessible = true }
                 .set(it, DataOrigin(pkg))
         }
@@ -99,6 +106,8 @@ class HealthConnectSyncTest {
             is BodyWaterMassRecord -> record.time
             is BoneMassRecord -> record.time
             is LeanBodyMassRecord -> record.time
+            is BloodPressureRecord -> record.time
+            is BloodGlucoseRecord -> record.time
             else -> error("unexpected inbound record type")
         }
 
@@ -106,6 +115,8 @@ class HealthConnectSyncTest {
             override fun getFeatureStatus(feature: Int): Int =
                 if (featureQueryThrows) throw IllegalStateException("scripted feature failure")
                 else if (historyAvailable && feature == HealthConnectFeatures.FEATURE_READ_HEALTH_DATA_HISTORY)
+                    HealthConnectFeatures.FEATURE_STATUS_AVAILABLE
+                else if (backgroundAvailable && feature == HealthConnectFeatures.FEATURE_READ_HEALTH_DATA_IN_BACKGROUND)
                     HealthConnectFeatures.FEATURE_STATUS_AVAILABLE
                 else HealthConnectFeatures.FEATURE_STATUS_UNAVAILABLE
         }
@@ -123,6 +134,15 @@ class HealthConnectSyncTest {
 
         override suspend fun deleteRecords(recordType: KClass<out Record>, timeRangeFilter: TimeRangeFilter) {
             deleted += recordType to timeRangeFilter
+            deleteOwnedPackage?.let { ownPackage ->
+                val start = requireNotNull(timeRangeFilter.startTime)
+                val end = requireNotNull(timeRangeFilter.endTime)
+                stored.removeAll { record ->
+                    recordType.isInstance(record) &&
+                        record.metadata.dataOrigin.packageName == ownPackage &&
+                        !timeOf(record).isBefore(start) && timeOf(record).isBefore(end)
+                }
+            }
         }
 
         @Suppress("UNCHECKED_CAST")
@@ -159,7 +179,18 @@ class HealthConnectSyncTest {
         override suspend fun updateRecords(records: List<Record>) = error("not used by these tests")
         override suspend fun deleteRecords(
             recordType: KClass<out Record>, recordIdsList: List<String>, clientRecordIdsList: List<String>
-        ) = error("not used by these tests")
+        ) {
+            clientIdDeleteFailure?.let { throw it }
+            require(recordIdsList.isEmpty())
+            deletedClientIds += recordType to clientRecordIdsList
+            deleteOwnedPackage?.let { ownPackage ->
+                stored.removeAll { record ->
+                    recordType.isInstance(record) &&
+                        record.metadata.dataOrigin.packageName == ownPackage &&
+                        record.metadata.clientRecordId in clientRecordIdsList
+                }
+            }
+        }
         override suspend fun <T : Record> readRecord(recordType: KClass<T>, recordId: String): ReadRecordResponse<T> =
             error("not used by these tests")
         override suspend fun aggregate(request: AggregateRequest): AggregationResult = error("not used by these tests")
@@ -194,6 +225,22 @@ class HealthConnectSyncTest {
 
         assertEquals(listOf(old.toEpochMilli(), recent.toEpochMilli()), readings.map { it.timeMs })
         assertTrue(client.reads.all { it.timeRangeFilter.startTime == Instant.EPOCH })
+    }
+
+    @Test
+    fun inbound_collapsesDuplicateWeightsAtTheSameTime() = runTest {
+        client.readsRejected = false
+        val time = Instant.parse("2026-10-01T09:00:00Z")
+        client.stored += listOf(
+            WeightRecord(time, null, Mass.kilograms(80.0), client.metadataFrom("first.app")),
+            WeightRecord(time, null, Mass.kilograms(81.0), client.metadataFrom("second.app"))
+        )
+
+        val readings = sync.readInboundReadings("own.app", 0L)
+
+        assertEquals(1, readings.size)
+        assertEquals(time.toEpochMilli(), readings.single().timeMs)
+        assertEquals(80f, readings.single().weightKg)
     }
 
     @Test
@@ -335,8 +382,8 @@ class HealthConnectSyncTest {
         assertFalse(WeightRecord::class in types)
         assertFalse(BodyWaterMassRecord::class in types)
         client.deleted.forEach { (_, range) ->
-            assertEquals(m.date.toInstant().minusSeconds(1), range.startTime)
-            assertEquals(m.date.toInstant().plusSeconds(1), range.endTime)
+            assertEquals(m.date.toInstant(), range.startTime)
+            assertEquals(m.date.toInstant().plusMillis(1), range.endTime)
         }
     }
 
@@ -370,13 +417,30 @@ class HealthConnectSyncTest {
         val result = sync.delete(time)
 
         assertTrue(result is SyncResult.Success)
-        // Every type we write is cleared, but only in a window around this one measurement — the day
-        // range this used to use took a second weigh-in on the same day with it.
+        // 相隔一毫秒的量測必須保留，不能只檢查不同日期的紀錄。
         assertEquals(6, client.deleted.size)
         client.deleted.forEach { (_, range) ->
-            assertEquals(time.toInstant().minusSeconds(1), range.startTime)
-            assertEquals(time.toInstant().plusSeconds(1), range.endTime)
+            assertEquals(time.toInstant(), range.startTime)
+            assertEquals(time.toInstant().plusMillis(1), range.endTime)
         }
+    }
+
+    @Test
+    fun delete_preservesAdjacentMillisecondsAndForeignData() = runTest {
+        val instant = Instant.ofEpochMilli(1_000_000L)
+        client.deleteOwnedPackage = "own.app"
+        client.stored += weight(instant.minusMillis(1), "own.app")
+        client.stored += weight(instant, "own.app")
+        client.stored += weight(instant.plusMillis(1), "own.app")
+        client.stored += weight(instant, "other.app")
+
+        assertTrue(sync.delete(Date.from(instant)) is SyncResult.Success)
+
+        val remaining = client.stored.filterIsInstance<WeightRecord>()
+        assertEquals(3, remaining.size)
+        assertTrue(remaining.any { it.time == instant.minusMillis(1) && it.metadata.dataOrigin.packageName == "own.app" })
+        assertTrue(remaining.any { it.time == instant.plusMillis(1) && it.metadata.dataOrigin.packageName == "own.app" })
+        assertTrue(remaining.any { it.time == instant && it.metadata.dataOrigin.packageName == "other.app" })
     }
 
     @Test
