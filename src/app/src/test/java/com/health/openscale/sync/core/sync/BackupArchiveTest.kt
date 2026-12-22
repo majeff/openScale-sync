@@ -10,12 +10,12 @@ import java.time.LocalDate
 import java.time.ZoneOffset
 import java.util.Date
 
-class DriveArchiveTest {
+class BackupArchiveTest {
     private val utc = ZoneOffset.UTC
 
     @Test
     fun split_separatesUsersCategoriesAndYears() {
-        val archives = DriveArchive.split(
+        val archives = BackupArchive.split(
             listOf(
                 measurement(1, 7, "2024-12-31", body()),
                 measurement(2, 7, "2025-01-01", body()),
@@ -25,43 +25,48 @@ class DriveArchiveTest {
             utc
         )
 
-        assertEquals(8, archives.size)
+        assertEquals(4, archives.size)
         assertEquals(
             setOf(
-                "openscale-u7-builtin.weight-2024.json.gz",
-                "openscale-u7-builtin.body_fat-2024.json.gz",
-                "openscale-u7-builtin.weight-2025.json.gz",
-                "openscale-u7-builtin.body_fat-2025.json.gz",
-                "openscale-u7-builtin.systolic_pressure-2025.json.gz",
-                "openscale-u7-builtin.diastolic_pressure-2025.json.gz",
-                "openscale-u8-builtin.weight-2025.json.gz",
-                "openscale-u8-builtin.body_fat-2025.json.gz"
+                "openscale-u7-2024-body.json.gz",
+                "openscale-u7-2025-body.json.gz",
+                "openscale-u7-2025-vitals.json.gz",
+                "openscale-u8-2025-body.json.gz"
             ),
             archives.mapTo(mutableSetOf()) { it.fileName }
         )
     }
 
     @Test
+    fun groupClassificationKeepsFutureClinicalAndLifestyleCategoriesDistinct() {
+        assertEquals(BackupArchive.GROUP_BODY, BackupArchive.groupOf("builtin.weight"))
+        assertEquals(BackupArchive.GROUP_VITALS, BackupArchive.groupOf("builtin.blood_glucose"))
+        assertEquals(BackupArchive.GROUP_VITALS, BackupArchive.groupOf("user.heart_rate"))
+        assertEquals(BackupArchive.GROUP_ACTIVITY, BackupArchive.groupOf("user.daily_steps"))
+        assertEquals(BackupArchive.GROUP_SLEEP, BackupArchive.groupOf("user.sleep_duration"))
+    }
+
+    @Test
     fun encode_isDeterministicAndCompressed() {
         val entries = (1..50).map {
-            DriveArchive.Entry(it, 1_700_000_000_000L + it, body())
+            BackupArchive.Entry(it, 1_700_000_000_000L + it, body())
         }
-        val key = DriveArchive.Key(1, "builtin.body", 2025)
-        val first = DriveArchive.encode(key, entries.reversed())
-        val second = DriveArchive.encode(key, entries)
+        val key = BackupArchive.Key(1, "builtin.body", 2025)
+        val first = BackupArchive.encode(key, entries.reversed())
+        val second = BackupArchive.encode(key, entries)
 
         assertEquals(first.contentHash, second.contentHash)
         assertTrue(first.compressed.size < entries.size * 100)
-        assertTrue(DriveArchive.decode(first.compressed).entries.map { it.id } == (1..50).toList())
+        assertTrue(BackupArchive.decode(first.compressed).entries.map { it.id } == (1..50).toList())
     }
 
     @Test
     fun changedArchiveGetsDifferentHash() {
-        val key = DriveArchive.Key(1, "builtin.body", 2025)
-        val original = DriveArchive.encode(key, listOf(DriveArchive.Entry(1, 1L, body())))
-        val changed = DriveArchive.encode(
+        val key = BackupArchive.Key(1, "builtin.body", 2025)
+        val original = BackupArchive.encode(key, listOf(BackupArchive.Entry(1, 1L, body())))
+        val changed = BackupArchive.encode(
             key,
-            listOf(DriveArchive.Entry(1, 1L, listOf(value("builtin.weight", 81f, "kg"))))
+            listOf(BackupArchive.Entry(1, 1L, listOf(value("builtin.weight", 81f, "kg"))))
         )
 
         assertNotEquals(original.contentHash, changed.contentHash)
@@ -75,7 +80,7 @@ class DriveArchiveTest {
             OpenScaleMeasurement.fromValues(9, 3, Date(time), "", clinical())
         )
 
-        val merged = DriveArchive.mergeFragments(fragments)
+        val merged = BackupArchive.mergeFragments(fragments)
 
         assertEquals(1, merged.size)
         assertEquals(4, merged.single().values.size)
@@ -85,9 +90,9 @@ class DriveArchiveTest {
     @Test
     fun decode_restoresMeasurements() {
         val original = measurement(9, 3, "2025-03-04", body())
-        val archives = DriveArchive.split(listOf(original), utc)
-        val restored = DriveArchive.mergeFragments(
-            archives.flatMap { DriveArchive.toMeasurements(DriveArchive.decode(it.compressed)) }
+        val archives = BackupArchive.split(listOf(original), utc)
+        val restored = BackupArchive.mergeFragments(
+            archives.flatMap { BackupArchive.toMeasurements(BackupArchive.decode(it.compressed)) }
         ).single()
 
         assertEquals(original.id, restored.id)

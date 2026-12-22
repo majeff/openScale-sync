@@ -455,13 +455,21 @@ class MainActivity : AppCompatActivity() {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(bottom = 4.dp)
                 )
-                syncServiceList.forEachIndexed { index, service ->
+                val visibleServices = BackendRegistry.visible(syncServiceList)
+                visibleServices.forEachIndexed { index, service ->
                     SyncServiceStatusRow(
                         syncService = service,
+                        groupedServices = if (BackendRegistry.isHealthConnect(service))
+                            syncServiceList.filter(BackendRegistry::isHealthConnect) else emptyList(),
                         canMoveUp = index > 0,
-                        canMoveDown = index < syncServiceList.lastIndex,
+                        canMoveDown = index < visibleServices.lastIndex,
                         onMove = { offset ->
-                            val reordered = BackendRegistry.move(syncPreferences, syncServiceList, index, index + offset)
+                            val reordered = BackendRegistry.moveVisible(
+                                syncPreferences,
+                                syncServiceList,
+                                service,
+                                visibleServices[index + offset]
+                            )
                             syncServiceList.clear()
                             syncServiceList.addAll(reordered)
                         }
@@ -585,15 +593,17 @@ class MainActivity : AppCompatActivity() {
     @Composable
     fun SyncServiceStatusRow(
         syncService: ServiceInterface,
+        groupedServices: List<ServiceInterface> = emptyList(),
         canMoveUp: Boolean = false,
         canMoveDown: Boolean = false,
         onMove: (Int) -> Unit = {}
     ) {
         val vm = syncService.viewModel()
-        val enabled = vm.syncEnabled.value
+        val statusServices = if (groupedServices.isEmpty()) listOf(syncService) else groupedServices
+        val enabled = statusServices.any { it.viewModel().syncEnabled.value }
         val lastSync by vm.lastSync.observeAsState()
-        val errorMessage by vm.errorMessage.observeAsState()
-        val pending = syncService.pendingRetryCount()
+        val errorMessage = statusServices.firstNotNullOfOrNull { it.viewModel().errorMessage.value }
+        val pending = statusServices.sumOf { it.pendingRetryCount() }
         val canOpen = openScaleService.viewModel().allPermissionsGranted.value &&
                 openScaleService.viewModel().connectAvailable.value
 

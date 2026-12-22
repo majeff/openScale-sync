@@ -21,7 +21,7 @@ object BackendRegistry {
             WgerService(context, prefs),
             EndurainService(context, prefs),
             SparkyFitnessService(context, prefs),
-            GoogleDriveService(context, prefs),
+            FolderBackupService(context, prefs),
             InfluxDbService(context, prefs),
             WebhookService(context, prefs)
         ),
@@ -36,12 +36,42 @@ object BackendRegistry {
         }
     }
 
+    fun isHealthConnect(service: ServiceInterface): Boolean =
+        service is HealthConnectService || service is HealthConnectClinicalService
+
+    fun visible(services: List<ServiceInterface>): List<ServiceInterface> =
+        services.filter { it !is HealthConnectClinicalService }
+
     fun move(prefs: SharedPreferences, services: List<ServiceInterface>, from: Int, to: Int): List<ServiceInterface> {
         if (from !in services.indices || to !in services.indices || from == to) return services
         val reordered = services.toMutableList().apply { add(to, removeAt(from)) }
-        prefs.edit {
-            putString(ORDER_KEY, reordered.joinToString(SEPARATOR) { it.viewModel().getName() })
-        }
+        persist(prefs, reordered)
         return reordered
+    }
+
+    fun moveVisible(
+        prefs: SharedPreferences,
+        services: List<ServiceInterface>,
+        moved: ServiceInterface,
+        target: ServiceInterface
+    ): List<ServiceInterface> {
+        val visible = visible(services)
+        val from = visible.indexOf(moved)
+        val to = visible.indexOf(target)
+        if (from < 0 || to < 0) return services
+        val reorderedGroups = visible.toMutableList().apply { add(to, removeAt(from)) }
+        val groups = reorderedGroups.map { representative ->
+            if (representative is HealthConnectService) services.filter(::isHealthConnect)
+            else listOf(representative)
+        }
+        val grouped = groups.flatten()
+        persist(prefs, grouped)
+        return grouped
+    }
+
+    private fun persist(prefs: SharedPreferences, services: List<ServiceInterface>) {
+        prefs.edit {
+            putString(ORDER_KEY, services.joinToString(SEPARATOR) { it.viewModel().getName() })
+        }
     }
 }

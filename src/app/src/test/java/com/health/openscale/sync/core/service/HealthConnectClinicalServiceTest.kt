@@ -16,6 +16,7 @@ import androidx.compose.runtime.Composable
 import androidx.health.connect.client.permission.HealthPermission
 import androidx.health.connect.client.records.BloodGlucoseRecord
 import androidx.health.connect.client.records.BloodPressureRecord
+import androidx.health.connect.client.units.BloodGlucose
 import androidx.health.connect.client.units.Pressure
 import com.health.openscale.sync.core.datatypes.OpenScaleMeasurement
 import com.health.openscale.sync.core.datatypes.OpenScaleMeasurementValue
@@ -361,6 +362,26 @@ class HealthConnectClinicalServiceTest {
         val saved = provider.measurements.values.single()
         assertEquals(120f, saved.values.single { it.identity == "builtin.systolic_pressure" }.value)
         assertEquals(80f, saved.values.single { it.identity == "builtin.diastolic_pressure" }.value)
+    }
+
+    @Test
+    fun glucoseImportStoresReadingAndMealContext() = runTest {
+        glucose.viewModel().setSyncDirection(SyncDirection.IMPORT)
+        client.readsRejected = false
+        client.grantedPermissions = setOf(HealthPermission.getReadPermission(BloodGlucoseRecord::class))
+        client.stored += BloodGlucoseRecord(
+            time = time,
+            zoneOffset = null,
+            metadata = client.metadataFrom("foreign.app"),
+            level = BloodGlucose.milligramsPerDeciliter(105.0),
+            relationToMeal = BloodGlucoseRecord.RELATION_TO_MEAL_AFTER_MEAL
+        )
+
+        assertTrue(glucose.runInbound(1) is SyncResult.Success)
+        val saved = provider.measurements.values.single()
+        assertEquals(105f, saved.values.single { it.identity == "builtin.blood_glucose" }.value)
+        assertEquals("after_meal", saved.values.single { it.identity == "builtin.glucose_meal_context" }.text)
+        assertTrue(client.written.isEmpty())
     }
 
     @Test

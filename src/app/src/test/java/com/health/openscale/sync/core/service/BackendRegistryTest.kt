@@ -34,15 +34,30 @@ class BackendRegistryTest {
     }
 
     @Test
+    fun overviewShowsOneHealthConnectGroupAndMovesItTogether() {
+        val original = BackendRegistry.create(context, prefs)
+        val visible = BackendRegistry.visible(original)
+        val target = visible.single { it.viewModel().getName() == "MQTT" }
+        val healthConnect = visible.single { it is HealthConnectService }
+
+        val reordered = BackendRegistry.moveVisible(prefs, original, healthConnect, target)
+        val visibleReordered = BackendRegistry.visible(reordered)
+
+        assertEquals(8, visible.size)
+        assertEquals(listOf("MQTT", "Health Connect"), visibleReordered.take(2).map { it.viewModel().getName() })
+        assertEquals(3, reordered.take(4).count(BackendRegistry::isHealthConnect))
+    }
+
+    @Test
     fun unknownStoredNamesDoNotDropNewBackends() {
         prefs.edit().putString(
             BackendRegistry.ORDER_KEY,
-            "Google Drive\u001fUnknown Backend\u001fHealth Connect"
+            "Folder Backup\u001fUnknown Backend\u001fHealth Connect"
         ).commit()
 
         val services = BackendRegistry.create(context, prefs)
 
-        assertEquals("Google Drive", services[0].viewModel().getName())
+        assertEquals("Folder Backup", services[0].viewModel().getName())
         assertEquals("Health Connect", services[1].viewModel().getName())
         assertEquals(10, services.size)
     }

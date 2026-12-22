@@ -4,14 +4,11 @@ import android.content.SharedPreferences
 import androidx.compose.runtime.mutableStateOf
 import com.health.openscale.sync.R
 
-class DriveViewModel(sharedPreferences: SharedPreferences) : ViewModelInterface(sharedPreferences) {
+class FolderBackupViewModel(sharedPreferences: SharedPreferences) : ViewModelInterface(sharedPreferences) {
     private val connectedState = mutableStateOf(false)
-    private val authorizingState = mutableStateOf(false)
 
     override val defaultSyncDirection: SyncDirection get() = SyncDirection.EXPORT
-
     val connected = connectedState
-    val authorizing = authorizingState
 
     fun setConnected(value: Boolean) {
         connectedState.value = value
@@ -19,11 +16,6 @@ class DriveViewModel(sharedPreferences: SharedPreferences) : ViewModelInterface(
         setConnectAvailable(value)
     }
 
-    fun setAuthorizing(value: Boolean) {
-        authorizingState.value = value
-    }
-
-    override fun getName(): String = "Google Drive"
-
+    override fun getName(): String = "Folder Backup"
     override fun getIcon(): Int = R.drawable.ic_drive
 }

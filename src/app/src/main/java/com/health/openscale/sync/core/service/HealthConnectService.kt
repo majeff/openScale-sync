@@ -30,11 +30,13 @@ import androidx.activity.result.ActivityResultLauncher
 import androidx.annotation.VisibleForTesting
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.Modifier
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -386,6 +388,15 @@ class HealthConnectService(
                 enabled = viewModel.syncEnabled.value,
                 serviceName = viewModel.getName()
             )
+            Text(stringResource(R.string.health_connect_clinical_settings))
+            OutlinedButton(
+                onClick = { navController.navigate("Health Connect Blood Pressure") },
+                modifier = Modifier.fillMaxWidth()
+            ) { Text(stringResource(R.string.health_connect_blood_pressure)) }
+            OutlinedButton(
+                onClick = { navController.navigate("Health Connect Blood Glucose") },
+                modifier = Modifier.fillMaxWidth()
+            ) { Text(stringResource(R.string.health_connect_blood_glucose)) }
             if (!viewModel.connectAvailable.value) {
                 Text(stringResource(id = R.string.health_connect_not_available_text))
                 SyncConnectButton(

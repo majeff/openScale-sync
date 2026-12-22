@@ -112,6 +112,9 @@
     <string name="health_connect_request_permissions_button">Request Health Connect permissions</string>
     <string name="health_connect_permission_not_granted">Health Connect permission not granted</string>
     <string name="health_connect_connected_text">Health Connect connection successful</string>
+    <string name="health_connect_clinical_settings">Clinical data settings</string>
+    <string name="health_connect_blood_pressure">Blood pressure</string>
+    <string name="health_connect_blood_glucose">Blood glucose</string>
     <string name="clinical_glucose_export_only">Blood glucose is exported to Health Connect. Import is not supported.</string>
     <string name="clinical_glucose_disclosure_write">openScale sync writes your openScale blood glucose measurements and meal context to Health Connect so other health apps can use them.</string>
     <string name="clinical_glucose_disclosure_read">openScale sync reads blood glucose measurements and meal context from other Health Connect apps and adds them to the selected openScale user.</string>
@@ -202,11 +205,13 @@
     <string name="webhook_auth_header_title">Authorization header (optional)</string>
     <string name="webhook_connected_text">Webhook connection successful</string>
     <string name="webhook_url_empty_error">Webhook URL must not be empty</string>
-    <string name="drive_authorize">Authorize Google Drive</string>
-    <string name="drive_reauthorize">Reconnect Google Drive</string>
-    <string name="drive_not_authorized">Google Drive authorization is required</string>
-    <string name="drive_open_settings_to_authorize">Open Google Drive settings to authorize access</string>
-    <string name="drive_appdata_scope_disclosure">Only the hidden app data folder is accessible. openScale sync cannot browse, read, change, share, or delete your other Google Drive files. Backups are gzip-compressed and split by user, category, and year.</string>
+    <string name="folder_backup_disclosure">Choose a backup folder through Android. It may be local storage or a cloud provider exposed by an installed app. openScale sync can access only the selected folder. Backups are gzip-compressed and split by user, category, and year.</string>
+    <string name="folder_backup_selected">A backup folder is selected.</string>
+    <string name="folder_backup_not_selected">Choose a backup folder before synchronizing.</string>
+    <string name="folder_backup_choose">Choose backup folder</string>
+    <string name="folder_backup_selection_failed">The selected backup folder could not be opened.</string>
+    <string name="folder_backup_picker_unavailable">The folder picker is unavailable.</string>
+    <string name="folder_backup_write_failed">The backup could not be written to the selected folder.</string>
 
     <string name="rationale_title">How openScale sync uses your Health Connect data</string>
     <string name="rationale_intro">openScale sync connects the openScale app, where your body measurements are recorded, with Health Connect. It keeps no measurements of its own.</string>

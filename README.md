@@ -15,9 +15,10 @@ openScale-sync 將 openScale 的量測資料同步至外部服務。既有體重
 
 既有功能包括：
 
-- 支援 Health Connect、Wger、Endurain、SparkyFitness、InfluxDB、Webhook、MQTT 3.1／5.0 與 Google Drive（隱藏應用程式資料夾備份），MQTT 包含 Home Assistant 自動探索。
+- 支援 Health Connect、Wger、Endurain、SparkyFitness、InfluxDB、Webhook、MQTT 3.1／5.0 與資料夾備份（Android 系統目錄選取器），MQTT 包含 Home Assistant 自動探索。
 - 即時同步新增、修改、刪除及清除操作；可在總覽調整服務順序，排列較上方的服務會先同步。
 - Health Connect 匯入會將完全相同時間的重複紀錄合併成單筆，避免 openScale 產生重複量測。
+- 資料夾備份使用格式 v2，每位使用者每年最多產生 body／vitals／activity／sleep 四個 gzip 檔；內容未變時不覆寫，只有資料實際異動才更新歷史檔。
 - 從 Health Connect、Wger 或 MQTT 匯入資料；可依服務選擇匯入、匯出或雙向同步。
 - 可選背景同步、手動完整同步、失敗重試與待同步紀錄顯示。
 - MQTT、InfluxDB、Webhook 支援多使用者；其他服務同步所選使用者。
@@ -29,7 +30,7 @@ openScale-sync 將 openScale 的量測資料同步至外部服務。既有體重
 
 通用後端資料中，四個新內建生命徵象欄位保留 `builtin.` 前綴，避免與舊版同名自訂欄位混淆。既有體重欄位名稱不變。
 
-Health Connect 是裝置上的資料交換層，不等於 Google 雲端備份。Google Drive 備份只存取其隱藏的應用程式資料夾，並以 gzip 壓縮資料、依使用者、類別及年份分割檔案；仍需單獨授權。
+Health Connect 是裝置上的資料交換層，不等於雲端備份。資料夾備份由 Android 系統目錄選取器授權，只能讀寫使用者選取的資料夾；該位置可為本機儲存空間或已安裝雲端 App 提供的 provider。備份以 gzip 壓縮，並依使用者、類別及年份分割檔案，不需要 Google OAuth。
 
 ## 隱私、問題與貢獻
 

@@ -20,9 +20,10 @@ computers, and disable it after testing.
 > retain the `builtin.` prefix to distinguish them from legacy custom fields with the same name.
 
 # Summary :clipboard:
-* ***Seamless External Service Integration:*** Synchronize with Health Connect, Wger, Endurain, SparkyFitness, InfluxDB, generic Webhooks, MQTT (versions 3.1 and 5.0, including Home Assistant discovery), and Google Drive's hidden app-data folder.
+* ***Seamless External Service Integration:*** Synchronize with Health Connect, Wger, Endurain, SparkyFitness, InfluxDB, generic Webhooks, MQTT (versions 3.1 and 5.0, including Home Assistant discovery), and a folder selected through Android's system picker.
 * ***Ordered Real-time Synchronization:*** Automatically synchronize inserts, edits, deletes and clears. Services can be reordered on the overview; services higher in the list synchronize first.
 * ***Health Connect Deduplication:*** Foreign records with exactly the same timestamp are collapsed into one inbound openScale measurement.
+* ***Stable Folder Archives:*** Format v2 groups each user's yearly data into at most body/vitals/activity/sleep gzip files. Archives are not overwritten when their compressed content is unchanged.
 * ***Two-way Synchronization:*** Measurements that other apps wrote to Health Connect, Wger or MQTT can be imported back into openScale, filling the gaps your scale did not record. Each service has its own direction setting: export only, import only, or both.
 * ***Optional Background Synchronization:*** Let the app reconcile everything every few hours, as a safety net for when the instant sync could not run.
 * ***On-Demand Full Synchronization:*** Initiate a complete data synchronization manually whenever needed.
@@ -33,7 +34,7 @@ computers, and disable it after testing.
 * ***Intuitive User Interface:*** Enjoy a user-friendly graphical interface for effortless navigation and control.
 
 # Privacy :lock:
-This app has no ads and requests no unnecessary permissions, see [privacy policy](https://github.com/oliexdev/openScale-sync/wiki/Privacy-Policy) for more details. Health Connect is device-local data exchange, not cloud backup. Google Drive backup requires separate authorization, is restricted to the hidden app-data folder, uses gzip compression, and splits data by user, category and year.
+This app has no ads and requests no unnecessary permissions, see [privacy policy](https://github.com/oliexdev/openScale-sync/wiki/Privacy-Policy) for more details. Health Connect is device-local data exchange, not cloud backup. Folder backup uses Android's system picker and can access only the selected local or cloud-provider folder. It needs no Google OAuth, uses gzip compression, and splits data by user, category and year.
 
 # Questions & Issues :thinking:
 
