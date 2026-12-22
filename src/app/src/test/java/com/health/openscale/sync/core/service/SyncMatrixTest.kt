@@ -221,7 +221,8 @@ class SyncMatrixTest(private val backend: String) {
 
     /** Imported from the backend under test and not changed since: its source's record, not ours. */
     private fun isUnchangedImport(m: OpenScaleMeasurement) =
-        m.source == "provider:${ctx.packageName}/${service.viewModel().getName()}" && foreign[m.date.time] == m.weight
+        m.source?.startsWith("provider:${ctx.packageName}/${service.viewModel().getName()}") == true &&
+            foreign[m.date.time] == m.weight
 
     private fun expected(user: Int): Map<String, Float> {
         if (!service.isMultiUser && user != service.viewModel().selectedUserId.value) return emptyMap()

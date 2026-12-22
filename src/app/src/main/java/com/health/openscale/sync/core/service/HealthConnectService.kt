@@ -80,7 +80,13 @@ class HealthConnectService(
     private val context: Context,
     sharedPreferences: SharedPreferences,
     private var healthConnectClient: HealthConnectClient? = null
-) : ServiceInterface(context) {
+) : ServiceInterface(context), HealthSourceConnector {
+    override val id: String = "google-health-connect"
+    override val displayName: String = "Google Health Connect"
+    override val supportedRecordTypes: Set<String> = setOf(
+        "WeightRecord", "BodyFatRecord", "BodyWaterMassRecord",
+        "BoneMassRecord", "LeanBodyMassRecord", "BasalMetabolicRateRecord"
+    )
     private val viewModel: HealthConnectViewModel = HealthConnectViewModel(sharedPreferences)//ViewModelProvider(context)[HealthConnectViewModel::class.java]
     private lateinit var healthConnectSync : HealthConnectSync
     private var historyReadAvailable by mutableStateOf(false)
@@ -206,7 +212,14 @@ class HealthConnectService(
                 valuesJson = genericValues(
                     "BONE" to reading.boneKg,
                     "LBM" to reading.leanKg
-                )
+                ),
+                source = reading.sourceAppPackage?.let {
+                    HealthSourceMetadata(
+                        platform = "Google Health Connect",
+                        sourceAppPackage = it,
+                        recordType = "Body measurement"
+                    )
+                }
             )
         }
     }

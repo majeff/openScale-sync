@@ -427,8 +427,10 @@ class HealthConnectClinicalServiceTest {
         assertTrue(pressure.runInbound(1) is SyncResult.Success)
         val saved = provider.measurements.getValue(7)
         assertEquals("manual", saved.source)
-        assertTrue(saved.values.filter { it.identity.contains("pressure") }
-            .all { it.source == "provider:${context.packageName}/Health Connect Blood Pressure" })
+        assertTrue(saved.values.filter { it.identity.contains("pressure") }.all {
+            it.source?.startsWith("provider:${context.packageName}/Health Connect Blood Pressure") == true &&
+                it.source?.endsWith("(foreign.app)") == true
+        })
 
         context.getSharedPreferences("inbound_origin_Health Connect Blood Pressure", Context.MODE_PRIVATE)
             .edit().clear().commit()

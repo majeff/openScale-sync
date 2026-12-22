@@ -220,7 +220,8 @@ class HealthConnectSync(private var healthConnectClient: HealthConnectClient) : 
         val fatPct: Float? = null,
         val waterPct: Float? = null,
         val boneKg: Float? = null,
-        val leanKg: Float? = null
+        val leanKg: Float? = null,
+        val sourceAppPackage: String? = null
     )
 
     /**
@@ -239,6 +240,7 @@ class HealthConnectSync(private var healthConnectClient: HealthConnectClient) : 
     suspend fun readInboundReadings(ownPackage: String, sinceMillis: Long): List<InboundReading> {
         // Health Connect applies the user's history-access permission to the requested range.
         val range = TimeRangeFilter.after(Instant.ofEpochMilli(sinceMillis))
+        val weightSources = mutableMapOf<Long, String>()
         fun foreign(record: Record) = record.metadata.dataOrigin.packageName != ownPackage
 
         // The record types carry their instant on their own class (the shared interface is internal
@@ -250,7 +252,13 @@ class HealthConnectSync(private var healthConnectClient: HealthConnectClient) : 
                 val response = healthConnectClient.readRecords(
                     ReadRecordsRequest(type, range, pageToken = pageToken)
                 )
-                samples += response.records.filter(::foreign).map(sample)
+                samples += response.records.filter(::foreign).map { record ->
+                    if (type == WeightRecord::class) {
+                        val time = (record as WeightRecord).time.toEpochMilli()
+                        weightSources.putIfAbsent(time, record.metadata.dataOrigin.packageName)
+                    }
+                    sample(record)
+                }
                 pageToken = response.pageToken
             } while (!pageToken.isNullOrEmpty())
             return samples
@@ -272,7 +280,7 @@ class HealthConnectSync(private var healthConnectClient: HealthConnectClient) : 
             leansKg = readForeign(LeanBodyMassRecord::class) {
                 it.time.toEpochMilli() to it.mass.inKilograms.toFloat()
             }
-        )
+        ).map { it.copy(sourceAppPackage = weightSources[it.timeMs]) }
     }
 
     /**

@@ -71,7 +71,15 @@ internal abstract class HealthConnectClinicalService(
     private val prefs: SharedPreferences,
     private var client: HealthConnectClient?,
     private val category: ClinicalCategory
-) : ServiceInterface(context) {
+) : ServiceInterface(context), HealthSourceConnector {
+    override val id: String = "google-health-connect-${category.name.lowercase()}"
+    override val displayName: String = "Google Health Connect"
+    override val supportedRecordTypes: Set<String> = setOf(
+        when (category) {
+            ClinicalCategory.BLOOD_PRESSURE -> "BloodPressureRecord"
+            ClinicalCategory.BLOOD_GLUCOSE -> "BloodGlucoseRecord"
+        }
+    )
     private lateinit var permissionLauncher: ActivityResultLauncher<Set<String>>
     private var historyReadAvailable by mutableStateOf(false)
     private var historyReadGranted by mutableStateOf(false)
@@ -106,8 +114,7 @@ internal abstract class HealthConnectClinicalService(
 
     override fun hasDurableImportOrigin(m: OpenScaleMeasurement): Boolean =
         if (category == ClinicalCategory.BLOOD_PRESSURE) {
-            m.values.any { it.identity in identities &&
-                it.source == "provider:${context.packageName}/${viewModel().getName()}" }
+            m.values.any { it.identity in identities && isOwnImportSource(it.source) }
         } else super.hasDurableImportOrigin(m)
 
     override fun fingerprintMeasurement(measurement: OpenScaleMeasurement) =

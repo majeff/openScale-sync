@@ -224,6 +224,7 @@ class HealthConnectSyncTest {
         val readings = sync.readInboundReadings("own.app", 0L)
 
         assertEquals(listOf(old.toEpochMilli(), recent.toEpochMilli()), readings.map { it.timeMs })
+        assertTrue(readings.all { it.sourceAppPackage == "other.app" })
         assertTrue(client.reads.all { it.timeRangeFilter.startTime == Instant.EPOCH })
     }
 

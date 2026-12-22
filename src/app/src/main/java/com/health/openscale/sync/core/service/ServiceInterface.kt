@@ -105,6 +105,8 @@ data class InboundMeasurement(
     val waterPct: Float? = null,
     val musclePct: Float? = null,
     val valuesJson: String? = null,
+    // 平台無關的來源描述；平台 connector 可攜帶 App、record type 與外部 ID。
+    val source: HealthSourceMetadata? = null,
     // Optional per-item target user (multi-user sources like MQTT carry it per message); when null
     // the pipeline writes to the userId passed to runInbound (single-user sources).
     val userId: Int? = null
@@ -708,8 +710,17 @@ abstract class ServiceInterface (
         return originPrefs.contains(key) && originPrefs.getLong(key, 0L) != fingerprint(m)
     }
 
+    private fun providerSourcePrefix() = "provider:${context.packageName}/${viewModel().getName()}"
+
+    private fun inboundProviderSource(reading: InboundMeasurement): String = buildString {
+        append(providerSourcePrefix())
+        reading.source?.sourceAppPackage?.takeIf(String::isNotBlank)?.let { append(" ($it)") }
+    }
+
+    protected fun isOwnImportSource(source: String?): Boolean = source?.startsWith(providerSourcePrefix()) == true
+
     protected open fun hasDurableImportOrigin(m: OpenScaleMeasurement): Boolean =
-        m.source == "provider:${context.packageName}/${viewModel().getName()}"
+        isOwnImportSource(m.source)
 
     /** Imported from this backend and still unchanged since — the source's, not ours to send. */
     private fun isImported(m: OpenScaleMeasurement): Boolean {
@@ -824,7 +835,7 @@ abstract class ServiceInterface (
             val key = originKey(target, m.timeMs)
             val existing = measurementsOf(target)[m.timeMs]
             val conflictsWithExisting = m.weightKg == null && existing != null &&
-                existing.source != "provider:${context.packageName}/${viewModel().getName()}" &&
+                !isOwnImportSource(existing.source) &&
                 OpenScaleMeasurementValue.parseList(m.valuesJson).any { incoming ->
                     existing.values.firstOrNull { it.identity == incoming.identity }?.let {
                         it.value != incoming.value || it.text != incoming.text
@@ -843,14 +854,14 @@ abstract class ServiceInterface (
                 existing != null -> {
                     val changed = openScaleDataService.updateMeasurement(
                         target, m.timeMs, m.weightKg, m.fatPct, m.waterPct, m.musclePct, m.valuesJson,
-                        source = viewModel().getName()
+                        source = inboundProviderSource(m).substringAfter('/')
                     )
                     attempted.getOrPut(target) { mutableListOf() } += Attempt(m, inserted = false, changed = changed)
                 }
                 else -> {
                     if (openScaleDataService.insertMeasurement(
                             target, m.timeMs, m.weightKg, m.fatPct, m.waterPct, m.musclePct, m.valuesJson,
-                            source = viewModel().getName())
+                            source = inboundProviderSource(m).substringAfter('/'))
                     ) attempted.getOrPut(target) { mutableListOf() } += Attempt(m, inserted = true, changed = true)
                     else writeFailed = true
                 }
@@ -866,7 +877,7 @@ abstract class ServiceInterface (
                 writes.forEach { attempt ->
                     val saved = now[attempt.reading.timeMs]
                     val wrongSource = attempt.inserted && attempt.reading.weightKg == null &&
-                        saved?.source != "provider:${context.packageName}/${viewModel().getName()}"
+                        !isOwnImportSource(saved?.source)
                     if (saved == null || wrongSource || !inboundMatches(saved, attempt.reading)) {
                         writeFailed = true
                         if (saved != null && !wrongSource && (attempt.inserted || attempt.changed)) {
@@ -877,7 +888,7 @@ abstract class ServiceInterface (
                         val key = originKey(target, attempt.reading.timeMs)
                         val unchangedForeignClinical = attempt.reading.weightKg == null && !attempt.inserted &&
                             !attempt.changed && !originPrefs.contains(key) &&
-                            saved.source != "provider:${context.packageName}/${viewModel().getName()}"
+                            !isOwnImportSource(saved.source)
                         if (!unchangedForeignClinical) putLong(key, fingerprint(saved))
                         remove(partialOriginKey(target, attempt.reading.timeMs))
                     }

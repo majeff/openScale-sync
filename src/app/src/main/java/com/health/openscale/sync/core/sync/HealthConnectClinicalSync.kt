@@ -19,6 +19,7 @@ import androidx.health.connect.client.time.TimeRangeFilter
 import androidx.health.connect.client.units.BloodGlucose
 import androidx.health.connect.client.units.Pressure
 import com.health.openscale.sync.core.datatypes.OpenScaleMeasurement
+import com.health.openscale.sync.core.service.HealthSourceMetadata
 import com.health.openscale.sync.core.service.InboundMeasurement
 import com.health.openscale.sync.core.service.SyncResult
 import kotlinx.coroutines.CancellationException
@@ -44,7 +45,8 @@ internal class HealthConnectClinicalSync(
                     SYSTOLIC to record.systolic.inMillimetersOfMercury,
                     DIASTOLIC to record.diastolic.inMillimetersOfMercury,
                     unit = PRESSURE_UNIT
-                )
+                ),
+                source = record.sourceMetadata(BloodPressureRecord::class.simpleName)
             )
         })
 
@@ -53,9 +55,18 @@ internal class HealthConnectClinicalSync(
             InboundMeasurement(
                 timeMs = record.time.toEpochMilli(),
                 weightKg = null,
-                valuesJson = glucoseJson(record.level.inMilligramsPerDeciliter, record.relationToMeal)
+                valuesJson = glucoseJson(record.level.inMilligramsPerDeciliter, record.relationToMeal),
+                source = record.sourceMetadata(BloodGlucoseRecord::class.simpleName)
             )
         })
+
+    private fun Record.sourceMetadata(recordType: String?): HealthSourceMetadata =
+        HealthSourceMetadata(
+            platform = "Google Health Connect",
+            sourceAppPackage = metadata.dataOrigin.packageName,
+            recordType = recordType ?: this::class.simpleName.orEmpty(),
+            externalId = metadata.clientRecordId
+        )
 
     /** 同一毫秒只匯入一筆；衝突欄位保留 Health Connect 讀取順序中的第一筆。 */
     private fun collapseDuplicateTimes(readings: List<InboundMeasurement>): List<InboundMeasurement> =
