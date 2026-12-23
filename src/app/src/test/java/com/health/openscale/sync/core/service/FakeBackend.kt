@@ -24,6 +24,7 @@ import androidx.compose.runtime.Composable
 import com.health.openscale.sync.core.datatypes.OpenScaleMeasurement
 import com.health.openscale.sync.core.datatypes.OpenScaleMeasurementValue
 import com.health.openscale.sync.core.datatypes.OpenScaleUser
+import com.health.openscale.sync.core.datatypes.RecordKind
 import com.health.openscale.sync.core.model.ViewModelInterface
 import com.health.openscale.sync.core.provider.OpenScaleDataProvider
 import java.util.Date
@@ -93,7 +94,8 @@ class FakeDataProvider(
     // null Uri either way), which is exactly why runInbound verifies its inserts by re-reading.
     override fun insertMeasurement(
         userId: Int, dateMs: Long, weightKg: Float?,
-        fat: Float?, water: Float?, muscle: Float?, valuesJson: String?, source: String?
+        fat: Float?, water: Float?, muscle: Float?, valuesJson: String?, source: String?,
+        endMs: Long?, recordKind: RecordKind
     ): Boolean {
         if (insertThrows) throw IllegalStateException("provider insert failed")
         inboundWrites += "insert@$dateMs/u$userId"
@@ -106,7 +108,9 @@ class FakeDataProvider(
         val id = (measurements.keys.maxOrNull() ?: 0) + 1
         measurements[id] = OpenScaleMeasurement.fromValues(
             id, userId, Date(dateMs), "", stored(weightKg, fat, water, muscle, valuesJson.takeUnless { dateMs in dropGenericValues }),
-            source = "provider:$callingPackage" + (source?.let { "/$it" } ?: "")
+            source = "provider:$callingPackage" + (source?.let { "/$it" } ?: ""),
+            endDate = endMs?.let(::Date),
+            recordKind = recordKind
         ).also { measurement ->
             if ((providerApiVersion ?: 0) >= 7 && source != null) {
                 measurement.values.filter { value -> OpenScaleMeasurementValue.parseList(valuesJson).any { it.identity == value.identity } }
@@ -129,7 +133,8 @@ class FakeDataProvider(
 
     override fun updateMeasurement(
         userId: Int, dateMs: Long, weightKg: Float?,
-        fat: Float?, water: Float?, muscle: Float?, valuesJson: String?, source: String?
+        fat: Float?, water: Float?, muscle: Float?, valuesJson: String?, source: String?,
+        endMs: Long?, recordKind: RecordKind
     ): Boolean {
         if (updateThrows) throw IllegalStateException("provider update failed")
         inboundWrites += "update@$dateMs/u$userId"
@@ -150,7 +155,9 @@ class FakeDataProvider(
             val ids = incoming.mapTo(HashSet()) { it.identity }
             measurements[existing.id] = OpenScaleMeasurement.fromValues(
                 existing.id, userId, existing.date, existing.username,
-                existing.values.filterNot { it.identity in ids } + incoming, existing.source
+                existing.values.filterNot { it.identity in ids } + incoming, existing.source,
+                endMs?.let(::Date) ?: existing.endDate,
+                recordKind
             )
         }
         return true

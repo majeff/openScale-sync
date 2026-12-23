@@ -158,6 +158,8 @@ data class OpenScaleMeasurementValue(
     }
 }
 
+enum class RecordKind { INSTANT, INTERVAL, SESSION }
+
 @Keep
 data class OpenScaleMeasurement(
     val id: Int,
@@ -179,7 +181,9 @@ data class OpenScaleMeasurement(
     // Where openScale got it from, as it encodes it (e.g. `provider:<package>/<backend>`); null
     // before openScale's provider API v4. Transient: MQTT publishes this class as JSON, and the
     // origin is for import bookkeeping, not part of what goes out.
-    @Transient val source: String? = null
+    @Transient val source: String? = null,
+    val endDate: Date? = null,
+    val recordKind: RecordKind = RecordKind.INSTANT
 ) {
 
     /** [fromValues] defaults a missing `builtin.weight` to `0f`; this sentinel is not a measurement. */
@@ -195,7 +199,8 @@ data class OpenScaleMeasurement(
          */
         fun fromValues(
             id: Int, userId: Int, date: Date, username: String,
-            values: List<OpenScaleMeasurementValue>, source: String? = null
+            values: List<OpenScaleMeasurementValue>, source: String? = null,
+            endDate: Date? = null, recordKind: RecordKind = RecordKind.INSTANT
         ): OpenScaleMeasurement {
             val weight = values.firstOrNull { it.isBuiltin("WEIGHT") }?.value ?: 0f
             fun pct(key: String): Float? {
@@ -204,7 +209,7 @@ data class OpenScaleMeasurement(
                 return if (v.unit == "%") value else if (weight > 0f) value / weight * 100f else null
             }
             return OpenScaleMeasurement(
-                id, userId, date, weight, pct("BODY_FAT"), pct("WATER"), pct("MUSCLE"), pct("LBM"), pct("BONE"), username, values, source
+                id, userId, date, weight, pct("BODY_FAT"), pct("WATER"), pct("MUSCLE"), pct("LBM"), pct("BONE"), username, values, source, endDate, recordKind
             )
         }
 

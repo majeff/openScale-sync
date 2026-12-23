@@ -25,6 +25,7 @@ import android.database.Cursor
 import android.net.Uri
 import com.health.openscale.sync.core.datatypes.OpenScaleMeasurement
 import com.health.openscale.sync.core.datatypes.OpenScaleMeasurementValue
+import com.health.openscale.sync.core.datatypes.RecordKind
 import com.health.openscale.sync.core.datatypes.OpenScaleUser
 import com.health.openscale.sync.core.model.OpenScaleViewModel
 import timber.log.Timber
@@ -192,6 +193,8 @@ open class OpenScaleDataProvider(
             val dateColumn = record.getColumnIndex("datetime")
             val valuesColumn = record.getColumnIndex("values_json")
             val sourceColumn = record.getColumnIndex("source")
+            val endColumn = record.getColumnIndex("end_timestamp")
+            val kindColumn = record.getColumnIndex("record_kind")
             if (idColumn < 0 || dateColumn < 0 || valuesColumn < 0) {
                 throw OpenScaleUnavailableException("Measurement cursor from '$authority' is missing _ID, datetime, or values_json")
             }
@@ -215,7 +218,10 @@ open class OpenScaleDataProvider(
                     OpenScaleMeasurement.fromValues(
                         id, openScaleUser.id, Date(record.getLong(dateColumn)),
                         openScaleUser.username, parsedValues,
-                        if (sourceColumn >= 0) record.getString(sourceColumn) else null
+                        if (sourceColumn >= 0) record.getString(sourceColumn) else null,
+                        if (endColumn >= 0 && !record.isNull(endColumn)) Date(record.getLong(endColumn)) else null,
+                        if (kindColumn >= 0) runCatching { RecordKind.valueOf(record.getString(kindColumn)) }
+                            .getOrDefault(RecordKind.INSTANT) else RecordKind.INSTANT
                     )
                 )
             }
@@ -240,9 +246,12 @@ open class OpenScaleDataProvider(
      */
     private fun measurementValues(
         dateMs: Long, weightKg: Float?,
-        fat: Float?, water: Float?, muscle: Float?, valuesJson: String?
+        fat: Float?, water: Float?, muscle: Float?, valuesJson: String?,
+        endMs: Long? = null, recordKind: RecordKind = RecordKind.INSTANT
     ) = ContentValues().apply {
         put("datetime", dateMs)
+        endMs?.let { put("end_timestamp", it) }
+        put("record_kind", recordKind.name)
         weightKg?.let { put("weight", it) }
         fat?.let { put("fat", it) }
         water?.let { put("water", it) }
@@ -263,11 +272,11 @@ open class OpenScaleDataProvider(
     open fun insertMeasurement(
         userId: Int, dateMs: Long, weightKg: Float?,
         fat: Float? = null, water: Float? = null, muscle: Float? = null, valuesJson: String? = null,
-        source: String? = null
+        source: String? = null, endMs: Long? = null, recordKind: RecordKind = RecordKind.INSTANT
     ): Boolean {
         context.contentResolver.insert(
             measurementUri(userId),
-            measurementValues(dateMs, weightKg, fat, water, muscle, valuesJson).apply {
+            measurementValues(dateMs, weightKg, fat, water, muscle, valuesJson, endMs, recordKind).apply {
                 source?.let { put("source", it) }
             }
         )
@@ -285,11 +294,11 @@ open class OpenScaleDataProvider(
     open fun updateMeasurement(
         userId: Int, dateMs: Long, weightKg: Float?,
         fat: Float? = null, water: Float? = null, muscle: Float? = null, valuesJson: String? = null,
-        source: String? = null
+        source: String? = null, endMs: Long? = null, recordKind: RecordKind = RecordKind.INSTANT
     ): Boolean =
         context.contentResolver.update(
             measurementUri(userId),
-            measurementValues(dateMs, weightKg, fat, water, muscle, valuesJson).apply {
+            measurementValues(dateMs, weightKg, fat, water, muscle, valuesJson, endMs, recordKind).apply {
                 source?.let { put("source", it) }
             },
             null, null

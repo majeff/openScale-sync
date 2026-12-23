@@ -54,6 +54,7 @@ import com.google.gson.reflect.TypeToken
 import com.health.openscale.sync.R
 import com.health.openscale.sync.core.datatypes.OpenScaleMeasurement
 import com.health.openscale.sync.core.datatypes.OpenScaleMeasurementValue
+import com.health.openscale.sync.core.datatypes.RecordKind
 import com.health.openscale.sync.core.datatypes.OpenScaleUser
 import com.health.openscale.sync.core.model.SyncDirection
 import com.health.openscale.sync.core.model.ViewModelInterface
@@ -105,6 +106,8 @@ data class InboundMeasurement(
     val waterPct: Float? = null,
     val musclePct: Float? = null,
     val valuesJson: String? = null,
+    val endMs: Long? = null,
+    val recordKind: RecordKind = RecordKind.INSTANT,
     // 平台無關的來源描述；平台 connector 可攜帶 App、record type 與外部 ID。
     val source: HealthSourceMetadata? = null,
     // Optional per-item target user (multi-user sources like MQTT carry it per message); when null
@@ -854,14 +857,18 @@ abstract class ServiceInterface (
                 existing != null -> {
                     val changed = openScaleDataService.updateMeasurement(
                         target, m.timeMs, m.weightKg, m.fatPct, m.waterPct, m.musclePct, m.valuesJson,
-                        source = inboundProviderSource(m).substringAfter('/')
+                        source = inboundProviderSource(m).substringAfter('/'),
+                        endMs = m.endMs,
+                        recordKind = m.recordKind
                     )
                     attempted.getOrPut(target) { mutableListOf() } += Attempt(m, inserted = false, changed = changed)
                 }
                 else -> {
                     if (openScaleDataService.insertMeasurement(
                             target, m.timeMs, m.weightKg, m.fatPct, m.waterPct, m.musclePct, m.valuesJson,
-                            source = inboundProviderSource(m).substringAfter('/'))
+                            source = inboundProviderSource(m).substringAfter('/'),
+                            endMs = m.endMs,
+                            recordKind = m.recordKind)
                     ) attempted.getOrPut(target) { mutableListOf() } += Attempt(m, inserted = true, changed = true)
                     else writeFailed = true
                 }
