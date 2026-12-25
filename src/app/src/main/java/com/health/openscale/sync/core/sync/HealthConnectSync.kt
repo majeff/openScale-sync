@@ -165,6 +165,9 @@ class HealthConnectSync(private var healthConnectClient: HealthConnectClient) : 
         return records
     }
 
+    internal fun clientRecordIds(measurement: OpenScaleMeasurement): Set<String> =
+        buildRecords(measurement).mapNotNullTo(linkedSetOf()) { it.metadata.clientRecordId }
+
     private suspend fun writeRecords(records: List<Record>) : SyncResult<Unit> {
         return try {
             healthConnectClient.insertRecords(records)

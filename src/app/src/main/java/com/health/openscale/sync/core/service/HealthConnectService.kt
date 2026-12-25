@@ -186,6 +186,9 @@ class HealthConnectService(
     // A foreign record cannot be changed, only copied next to it: an unchanged import stays home (#51).
     override val exportsUnchangedImports: Boolean get() = false
 
+    override fun outboundRecordIds(measurement: OpenScaleMeasurement): Set<String> =
+        if (::healthConnectSync.isInitialized) healthConnectSync.clientRecordIds(measurement) else emptySet()
+
     // HealthConnect writes the whole batch in one insertRecords call. Updates take the same path:
     // the write is a clientRecordId upsert, so a batch of updates is a batch of writes — no reason
     // to fall back to the per-item default loop (a forced full sync would otherwise be one round

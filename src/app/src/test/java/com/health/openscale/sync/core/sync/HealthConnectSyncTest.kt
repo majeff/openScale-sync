@@ -371,6 +371,7 @@ class HealthConnectSyncTest {
 
         assertTrue(sync.insert(timed) is SyncResult.Success)
         val records = client.written.last()
+        assertEquals(records.map { it.metadata.clientRecordId }.toSet(), sync.clientRecordIds(timed))
         assertEquals(9, records.size)
         assertTrue(records.filterIsInstance<StepsRecord>().single().count == 1200L)
         assertEquals(start.toInstant(), records.filterIsInstance<StepsRecord>().single().startTime)

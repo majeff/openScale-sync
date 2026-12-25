@@ -107,6 +107,15 @@ internal abstract class HealthConnectClinicalService(
     override fun viewModel(): ViewModelInterface = vm
     override val supportsInbound: Boolean get() = true
     override val exportsUnchangedImports: Boolean get() = false
+
+    override fun outboundRecordIds(measurement: OpenScaleMeasurement): Set<String> = when (category) {
+        ClinicalCategory.BLOOD_PRESSURE -> if (measurement.values.any {
+            it.identity in setOf("builtin.systolic_pressure", "builtin.diastolic_pressure")
+        }) setOf("${measurement.id}_blood_pressure") else emptySet()
+        ClinicalCategory.BLOOD_GLUCOSE -> if (measurement.values.any {
+            it.identity == "builtin.blood_glucose"
+        }) setOf("${measurement.id}_blood_glucose") else emptySet()
+    }
     override val skipUnchangedUpdates: Boolean get() = true
     override fun canExportMeasurement(measurement: OpenScaleMeasurement) = true
     override fun isCategoryAbsent(measurement: OpenScaleMeasurement) =

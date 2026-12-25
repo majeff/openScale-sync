@@ -212,6 +212,9 @@ abstract class ServiceInterface (
     /** Opting in requires the backend to omit the missing-weight sentinel from its payload. */
     protected open fun supportsWeightlessMeasurement(measurement: OpenScaleMeasurement): Boolean = false
 
+    /** Stable remote IDs owned by this backend for [measurement]. */
+    protected open fun outboundRecordIds(measurement: OpenScaleMeasurement): Set<String> = emptySet()
+
     // 僅分類服務可覆寫；部分欄位無效不等同於整個分類不存在。
     protected open fun isCategoryAbsent(measurement: OpenScaleMeasurement): Boolean = false
 
@@ -351,7 +354,8 @@ abstract class ServiceInterface (
         val hash: Long,
         val dateMs: Long,
         val userId: Int,
-        val oldRecordDeleted: Boolean = false
+        val oldRecordDeleted: Boolean = false,
+        val recordIds: Set<String>? = emptySet()
     )
     private val ledgerPrefs by lazy {
         context.getSharedPreferences("export_ledger_${viewModel().getName()}", Context.MODE_PRIVATE)
@@ -393,9 +397,13 @@ abstract class ServiceInterface (
     private fun ledgerSnapshot(): Map<Int, LedgerEntry> = synchronized(ledgerLock) { HashMap(ledgerLoad()) }
     /** Single-entry lookup (move detection on update). */
     private fun ledgerEntry(id: Int): LedgerEntry? = synchronized(ledgerLock) { ledgerLoad()[id] }
+
+    internal fun persistedOutboundRecordIds(id: Int): Set<String> = ledgerEntry(id)?.recordIds.orEmpty()
     /** Record a successful insert/update: id → fingerprint + time + user. */
     private fun ledgerRecord(id: Int, m: OpenScaleMeasurement) = synchronized(ledgerLock) {
-        val l = ledgerLoad(); l[id] = LedgerEntry(contentHash(m), m.date.time, m.userId); ledgerStore(l)
+        val l = ledgerLoad()
+        l[id] = LedgerEntry(contentHash(m), m.date.time, m.userId, recordIds = outboundRecordIds(m))
+        ledgerStore(l)
     }
     private fun ledgerMarkOldRecordDeleted(id: Int) = synchronized(ledgerLock) {
         val l = ledgerLoad()
@@ -407,7 +415,11 @@ abstract class ServiceInterface (
         if (ms.isEmpty()) return
         synchronized(ledgerLock) {
             val l = ledgerLoad()
-            ms.forEach { l[it.id] = LedgerEntry(contentHash(it), it.date.time, it.userId) }
+            ms.forEach {
+                l[it.id] = LedgerEntry(
+                    contentHash(it), it.date.time, it.userId, recordIds = outboundRecordIds(it)
+                )
+            }
             ledgerStore(l)
         }
     }
@@ -716,7 +728,7 @@ abstract class ServiceInterface (
     private fun providerSourcePrefix() = "provider:${context.packageName}/${viewModel().getName()}"
 
     private fun inboundProviderSource(reading: InboundMeasurement): String = buildString {
-        append(providerSourcePrefix())
+        append(reading.source?.encodeService(providerSourcePrefix()) ?: providerSourcePrefix())
         reading.source?.sourceAppPackage?.takeIf(String::isNotBlank)?.let { append(" ($it)") }
     }
 

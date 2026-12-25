@@ -185,6 +185,8 @@ class FakeBackend(
     override val exportsUnchangedImports: Boolean get() = keepsImported
     var acceptsWeightless = false
     override fun supportsWeightlessMeasurement(measurement: OpenScaleMeasurement): Boolean = acceptsWeightless
+    var recordIds: (OpenScaleMeasurement) -> Set<String> = { emptySet() }
+    override fun outboundRecordIds(measurement: OpenScaleMeasurement): Set<String> = recordIds(measurement)
     var categoryAbsent: (OpenScaleMeasurement) -> Boolean = { false }
     override fun isCategoryAbsent(measurement: OpenScaleMeasurement): Boolean = categoryAbsent(measurement)
     var fingerprintProjection: (OpenScaleMeasurement) -> OpenScaleMeasurement = { it }

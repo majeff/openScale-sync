@@ -113,6 +113,15 @@ class ServiceInterfaceTest {
     }
 
     @Test
+    fun successfulExportPersistsStableRemoteRecordIds() = runTest {
+        backend.recordIds = { setOf("${it.id}_weight", "${it.id}_fat") }
+        val measurement = m(7, 1000)
+
+        assertTrue(backend.submit(backend.pendingOp("insert", measurement)) is SyncResult.Success)
+        assertEquals(setOf("7_weight", "7_fat"), backend.persistedOutboundRecordIds(7))
+    }
+
+    @Test
     fun bodyDailyEndpointDoesNotSelectLaterWeightlessRecord() = runTest {
         val body = m(1, 1000)
         openScale.put(body, mNoWeight(2, 3000))
