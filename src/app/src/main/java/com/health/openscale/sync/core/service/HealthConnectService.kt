@@ -77,6 +77,7 @@ import androidx.lifecycle.lifecycleScope
 import com.health.openscale.sync.R
 import com.health.openscale.sync.core.datatypes.OpenScaleMeasurement
 import com.health.openscale.sync.core.model.HealthConnectViewModel
+import com.health.openscale.sync.core.model.SyncDirection
 import com.health.openscale.sync.core.model.ViewModelInterface
 import com.health.openscale.sync.core.sync.HealthConnectSync
 import com.health.openscale.sync.gui.components.LocalSnackbar
@@ -92,13 +93,15 @@ class HealthConnectService(
 ) : ServiceInterface(context), HealthSourceConnector {
     override val id: String = "google-health-connect"
     override val displayName: String = "Google Health Connect"
-    override val supportedRecordTypes: Set<String> = setOf(
+    internal val writeRecordTypes: Set<String> = setOf(
         "WeightRecord", "BodyFatRecord", "BodyWaterMassRecord",
         "BoneMassRecord", "LeanBodyMassRecord", "BasalMetabolicRateRecord",
         "StepsRecord", "DistanceRecord", "ActiveCaloriesBurnedRecord",
         "TotalCaloriesBurnedRecord", "ExerciseSessionRecord", "SleepSessionRecord",
         "HeartRateRecord", "OxygenSaturationRecord", "BodyTemperatureRecord"
     )
+    internal val readRecordTypes: Set<String> = writeRecordTypes - "BasalMetabolicRateRecord"
+    override val supportedRecordTypes: Set<String> = writeRecordTypes + readRecordTypes
     private val viewModel: HealthConnectViewModel = HealthConnectViewModel(sharedPreferences)//ViewModelProvider(context)[HealthConnectViewModel::class.java]
     private lateinit var healthConnectSync : HealthConnectSync
     private var historyReadAvailable by mutableStateOf(false)
@@ -145,6 +148,13 @@ class HealthConnectService(
         HealthPermission.getReadPermission(OxygenSaturationRecord::class),
         HealthPermission.getReadPermission(BodyTemperatureRecord::class),
     )
+
+    @VisibleForTesting
+    internal fun recordTypesFor(direction: SyncDirection): Set<String> = when (direction) {
+        SyncDirection.EXPORT -> writeRecordTypes
+        SyncDirection.IMPORT -> readRecordTypes
+        SyncDirection.BOTH -> writeRecordTypes + readRecordTypes
+    }
 
     /** What the current direction setting actually needs granted. */
     private fun neededPermissions(): Set<String> = buildSet {
@@ -432,6 +442,8 @@ class HealthConnectService(
                 enabled = viewModel.syncEnabled.value,
                 serviceName = viewModel.getName()
             )
+            Text(stringResource(R.string.health_connect_record_types), style = MaterialTheme.typography.titleSmall)
+            recordTypesFor(viewModel.syncDirection.value).sorted().forEach { Text("• $it") }
             Text(stringResource(R.string.health_connect_clinical_settings))
             OutlinedButton(
                 onClick = { navController.navigate("Health Connect Blood Pressure") },

@@ -100,6 +100,19 @@ class HealthConnectServiceTest {
     }
 
     @Test
+    fun recordManifestMatchesPermissionDirection() {
+        assertEquals(15, service.writeRecordTypes.size)
+        assertEquals(14, service.readRecordTypes.size)
+        assertTrue(service.readRecordTypes.containsAll(setOf(
+            "WeightRecord", "StepsRecord", "SleepSessionRecord", "HeartRateRecord"
+        )))
+        assertFalse(service.readRecordTypes.contains("BasalMetabolicRateRecord"))
+        assertEquals(service.writeRecordTypes, service.recordTypesFor(SyncDirection.EXPORT))
+        assertEquals(service.readRecordTypes, service.recordTypesFor(SyncDirection.IMPORT))
+        assertEquals(service.writeRecordTypes, service.recordTypesFor(SyncDirection.BOTH))
+    }
+
+    @Test
     fun fullImportWritesMeasurementsOlderThanTwoYearsIntoOpenScale() = runTest {
         enableImport()
         val old = Instant.parse("2010-01-01T12:00:00Z")

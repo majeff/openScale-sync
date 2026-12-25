@@ -32,7 +32,7 @@ computers, and disable it after testing.
 
 ## Device validation notes
 
-The maintainer's primary device-validation environment currently includes Google Health Connect, folder backup, BDR208, and QN-Scale. The QN analysis baseline is YunKangBao device firmware `V49.0`. Its protocol can return timestamped stored-history 0xB4 records, but openScale currently only acknowledges them to avoid importing another user's records; QN history is not yet imported into openScale. Refer to each Release and device log for the tested scope and versions.
+The maintainer's primary device-validation environment currently includes Google Health Connect, folder backup, BDR208, and YunKangBao device(firmware `V49.0`).
 
 ## MQTT compatibility format
 

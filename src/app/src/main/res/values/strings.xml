@@ -113,6 +113,7 @@
     <string name="health_connect_permission_not_granted">Health Connect permission not granted</string>
     <string name="health_connect_connected_text">Health Connect connection successful</string>
     <string name="health_connect_clinical_settings">Clinical data settings</string>
+    <string name="health_connect_record_types">Record types enabled for this direction</string>
     <string name="health_connect_blood_pressure">Blood pressure</string>
     <string name="health_connect_blood_glucose">Blood glucose</string>
     <string name="clinical_glucose_bidirectional">Blood glucose measurements and meal context are synchronized in both directions with Health Connect.</string>
