@@ -47,6 +47,8 @@ import androidx.health.connect.client.units.Power
 import androidx.health.connect.client.units.Temperature
 import com.health.openscale.sync.core.datatypes.OpenScaleMeasurement
 import com.health.openscale.sync.core.datatypes.RecordKind
+import com.health.openscale.sync.core.service.HealthSourceMetadata
+import com.health.openscale.sync.core.service.InboundMeasurement
 import com.health.openscale.sync.core.service.SyncResult
 import timber.log.Timber
 import java.time.Instant
@@ -324,6 +326,94 @@ class HealthConnectSync(private var healthConnectClient: HealthConnectClient) : 
                 it.time.toEpochMilli() to it.mass.inKilograms.toFloat()
             }
         ).map { it.copy(sourceAppPackage = weightSources[it.timeMs]) }
+    }
+
+    /** 讀取 activity、sleep 與 vitals 原始 record；不在同步層做日彙總。 */
+    suspend fun readInboundTimedRecords(ownPackage: String, sinceMillis: Long): List<InboundMeasurement> {
+        val startRange = TimeRangeFilter.after(Instant.ofEpochMilli(sinceMillis))
+        suspend fun <T : Record> read(type: KClass<T>, convert: (T) -> List<InboundMeasurement>): List<InboundMeasurement> {
+            val result = mutableListOf<InboundMeasurement>()
+            var pageToken: String? = null
+            do {
+                val response = healthConnectClient.readRecords(ReadRecordsRequest(type, startRange, pageToken = pageToken))
+                result += response.records.filter { it.metadata.dataOrigin.packageName != ownPackage }
+                    .flatMap(convert)
+                pageToken = response.pageToken
+            } while (!pageToken.isNullOrEmpty())
+            return result
+        }
+        fun metadata(record: Record, externalSuffix: String? = null): HealthSourceMetadata {
+            val id = record.metadata.id.takeIf(String::isNotBlank)
+                ?: record.metadata.clientRecordId
+            return HealthSourceMetadata(
+                platform = "Google Health Connect",
+                sourceAppPackage = record.metadata.dataOrigin.packageName,
+                recordType = record::class.simpleName.orEmpty(),
+                externalId = externalSuffix?.let { suffix -> "$id:$suffix" } ?: id,
+            )
+        }
+        fun value(identity: String, unit: String, number: Number): String =
+            """[{"identity":"builtin.${identity.lowercase()}","unit":"$unit","value":$number}]"""
+        fun interval(record: Record, start: Instant, end: Instant, json: String): InboundMeasurement =
+            InboundMeasurement(
+                timeMs = start.toEpochMilli(), weightKg = null, valuesJson = json,
+                endMs = end.toEpochMilli(), recordKind = RecordKind.INTERVAL,
+                source = metadata(record)
+            )
+
+        return buildList {
+            addAll(read(StepsRecord::class) { record ->
+                listOf(interval(record, record.startTime, record.endTime, value("STEPS", "count", record.count)))
+            })
+            addAll(read(DistanceRecord::class) { record ->
+                listOf(interval(record, record.startTime, record.endTime, value("DISTANCE", "m", record.distance.inMeters)))
+            })
+            addAll(read(ActiveCaloriesBurnedRecord::class) { record ->
+                listOf(interval(record, record.startTime, record.endTime, value("ACTIVE_CALORIES", "kcal", record.energy.inKilocalories)))
+            })
+            addAll(read(TotalCaloriesBurnedRecord::class) { record ->
+                listOf(interval(record, record.startTime, record.endTime, value("TOTAL_CALORIES", "kcal", record.energy.inKilocalories)))
+            })
+            addAll(read(ExerciseSessionRecord::class) { record ->
+                listOf(InboundMeasurement(
+                    timeMs = record.startTime.toEpochMilli(), weightKg = null,
+                    valuesJson = value("EXERCISE_DURATION", "min", java.time.Duration.between(record.startTime, record.endTime).toMinutes()),
+                    endMs = record.endTime.toEpochMilli(), recordKind = RecordKind.SESSION,
+                    source = metadata(record)
+                ))
+            })
+            addAll(read(SleepSessionRecord::class) { record ->
+                listOf(InboundMeasurement(
+                    timeMs = record.startTime.toEpochMilli(), weightKg = null,
+                    valuesJson = value("SLEEP_DURATION", "min", java.time.Duration.between(record.startTime, record.endTime).toMinutes()),
+                    endMs = record.endTime.toEpochMilli(), recordKind = RecordKind.SESSION,
+                    source = metadata(record)
+                ))
+            })
+            addAll(read(HeartRateRecord::class) { record ->
+                record.samples.mapIndexed { index, sample ->
+                    InboundMeasurement(
+                        timeMs = sample.time.toEpochMilli(), weightKg = null,
+                        valuesJson = value("HEART_RATE", "/min", sample.beatsPerMinute),
+                        source = metadata(record, "sample:$index")
+                    )
+                }
+            })
+            addAll(read(OxygenSaturationRecord::class) { record ->
+                listOf(InboundMeasurement(
+                    timeMs = record.time.toEpochMilli(), weightKg = null,
+                    valuesJson = value("OXYGEN_SATURATION", "%", record.percentage.value),
+                    source = metadata(record)
+                ))
+            })
+            addAll(read(BodyTemperatureRecord::class) { record ->
+                listOf(InboundMeasurement(
+                    timeMs = record.time.toEpochMilli(), weightKg = null,
+                    valuesJson = value("BODY_TEMPERATURE", "Cel", record.temperature.inCelsius),
+                    source = metadata(record)
+                ))
+            })
+        }
     }
 
     /**

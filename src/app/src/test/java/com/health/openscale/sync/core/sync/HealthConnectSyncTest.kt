@@ -118,6 +118,15 @@ class HealthConnectSyncTest {
             is LeanBodyMassRecord -> record.time
             is BloodPressureRecord -> record.time
             is BloodGlucoseRecord -> record.time
+            is StepsRecord -> record.startTime
+            is DistanceRecord -> record.startTime
+            is ActiveCaloriesBurnedRecord -> record.startTime
+            is TotalCaloriesBurnedRecord -> record.startTime
+            is ExerciseSessionRecord -> record.startTime
+            is SleepSessionRecord -> record.startTime
+            is HeartRateRecord -> record.samples.first().time
+            is OxygenSaturationRecord -> record.time
+            is BodyTemperatureRecord -> record.time
             else -> error("unexpected inbound record type")
         }
 
@@ -378,6 +387,40 @@ class HealthConnectSyncTest {
         assertTrue(records.any { it is DistanceRecord })
         assertTrue(records.any { it is ActiveCaloriesBurnedRecord })
         assertTrue(records.any { it is TotalCaloriesBurnedRecord })
+    }
+
+    @Test
+    fun inboundTimedRecordsPreserveOriginalSamplesAndSources() = runTest {
+        client.readsRejected = false
+        val start = Instant.ofEpochMilli(1_000_000L)
+        val end = start.plusSeconds(60)
+        val foreign = client.metadataFrom("other.health", "steps-foreign")
+        val own = client.metadataFrom("own.app", "steps-own")
+        client.stored += StepsRecord(start, null, end, null, 1234, foreign)
+        client.stored += StepsRecord(start.plusSeconds(120), null, end.plusSeconds(120), null, 9999, own)
+        client.stored += SleepSessionRecord(start.plusSeconds(3600), null, end.plusSeconds(3600), null,
+            client.metadataFrom("other.health", "sleep-1"))
+        client.stored += HeartRateRecord(start, null, end, null, listOf(
+            HeartRateRecord.Sample(start, 60), HeartRateRecord.Sample(start.plusSeconds(30), 70)
+        ), client.metadataFrom("other.health", "hr-1"))
+
+        val imported = sync.readInboundTimedRecords("own.app", 0L)
+
+        assertEquals(4, imported.size)
+        val steps = imported.single { it.valuesJson?.contains("builtin.steps") == true }
+        assertEquals(start.toEpochMilli(), steps.timeMs)
+        assertEquals(end.toEpochMilli(), steps.endMs)
+        assertEquals(RecordKind.INTERVAL, steps.recordKind)
+        assertEquals("StepsRecord", steps.source?.recordType)
+        assertEquals("other.health", steps.source?.sourceAppPackage)
+        assertEquals("steps-foreign", steps.source?.externalId)
+        val sleep = imported.single { it.valuesJson?.contains("builtin.sleep_duration") == true }
+        assertEquals(RecordKind.SESSION, sleep.recordKind)
+        assertEquals("sleep-1", sleep.source?.externalId)
+        val samples = imported.filter { it.valuesJson?.contains("builtin.heart_rate") == true }
+        assertEquals(listOf(60L, 70L), samples.map { it.valuesJson!!.substringAfter("\"value\":").substringBefore('}').toLong() })
+        assertTrue(samples.all { it.recordKind == RecordKind.INSTANT })
+        assertTrue(samples.mapNotNull { it.source?.externalId }.distinct().size == 2)
     }
 
     @Test

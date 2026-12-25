@@ -135,6 +135,15 @@ class HealthConnectService(
         HealthPermission.getReadPermission(BodyFatRecord::class),
         HealthPermission.getReadPermission(BoneMassRecord::class),
         HealthPermission.getReadPermission(LeanBodyMassRecord::class),
+        HealthPermission.getReadPermission(StepsRecord::class),
+        HealthPermission.getReadPermission(DistanceRecord::class),
+        HealthPermission.getReadPermission(ActiveCaloriesBurnedRecord::class),
+        HealthPermission.getReadPermission(TotalCaloriesBurnedRecord::class),
+        HealthPermission.getReadPermission(ExerciseSessionRecord::class),
+        HealthPermission.getReadPermission(SleepSessionRecord::class),
+        HealthPermission.getReadPermission(HeartRateRecord::class),
+        HealthPermission.getReadPermission(OxygenSaturationRecord::class),
+        HealthPermission.getReadPermission(BodyTemperatureRecord::class),
     )
 
     /** What the current direction setting actually needs granted. */
@@ -224,7 +233,7 @@ class HealthConnectService(
     override suspend fun readInbound(userId: Int, sinceMs: Long): List<InboundMeasurement> {
         val perm = checkAllPermissionsGranted()
         if (perm is SyncResult.Failure) throw IllegalStateException("Health Connect permissions not granted")
-        return healthConnectSync.readInboundReadings(context.packageName, sinceMs).map { reading ->
+        val body = healthConnectSync.readInboundReadings(context.packageName, sinceMs).map { reading ->
             InboundMeasurement(
                 timeMs = reading.timeMs,
                 weightKg = reading.weightKg,
@@ -243,6 +252,7 @@ class HealthConnectService(
                 }
             )
         }
+        return body + healthConnectSync.readInboundTimedRecords(context.packageName, sinceMs)
     }
 
     /** openScale's generic value format, or null when there is nothing to put in it. */
