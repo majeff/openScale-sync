@@ -102,7 +102,7 @@ class HealthConnectService(
 
     private fun identitiesFor(recordType: String): Set<String> = when (recordType) {
         "WeightRecord" -> setOf("builtin.weight")
-        "BodyFatRecord" -> setOf("builtin.fat")
+        "BodyFatRecord" -> setOf("builtin.body_fat")
         "BodyWaterMassRecord" -> setOf("builtin.water")
         "BoneMassRecord" -> setOf("builtin.bone")
         "LeanBodyMassRecord" -> setOf("builtin.lbm")
@@ -218,6 +218,11 @@ class HealthConnectService(
 
     // A foreign record cannot be changed, only copied next to it: an unchanged import stays home (#51).
     override val exportsUnchangedImports: Boolean get() = false
+
+    override fun supportsWeightlessMeasurement(measurement: OpenScaleMeasurement): Boolean =
+        measurement.values.any { value ->
+            capabilities.recordMappings.any { mapping -> value.identity in mapping.identities }
+        } && healthConnectSync.rejectionReason(measurement) == null
 
     override fun outboundRecordIds(measurement: OpenScaleMeasurement): Set<String> =
         if (::healthConnectSync.isInitialized) healthConnectSync.clientRecordIds(measurement) else emptySet()

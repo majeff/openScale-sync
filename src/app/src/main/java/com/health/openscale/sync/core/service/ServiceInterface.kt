@@ -225,6 +225,9 @@ abstract class ServiceInterface (
             (measurement.weight == 0f && measurement.values.none { it.isBuiltin("WEIGHT") } &&
                 supportsWeightlessMeasurement(measurement))
 
+    internal fun acceptsMeasurementForExport(measurement: OpenScaleMeasurement): Boolean =
+        canExportMeasurement(measurement)
+
     protected open val skipUnchangedUpdates: Boolean get() = false
 
     /**

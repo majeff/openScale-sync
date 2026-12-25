@@ -243,6 +243,9 @@ class MQTTService(
         }
     }
 
+    override fun supportsWeightlessMeasurement(measurement: OpenScaleMeasurement): Boolean =
+        measurement.values.isNotEmpty()
+
     override suspend fun insert(measurement: OpenScaleMeasurement): SyncResult<Unit> =
         ensureConnectedAndExecute("insert") { syncHandler ->
             val r = syncHandler.insert(measurement)

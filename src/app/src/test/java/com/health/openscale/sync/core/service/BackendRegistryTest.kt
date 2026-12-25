@@ -51,6 +51,26 @@ class BackendRegistryTest {
     }
 
     @Test
+    fun genericOutboundsAcceptWeightlessRecords_butBodyOnlyOutboundsDoNot() {
+        val services = BackendRegistry.create(context, prefs).associateBy { it.viewModel().getName() }
+        val steps = com.health.openscale.sync.core.datatypes.OpenScaleMeasurement.fromValues(
+            1, 1, java.util.Date(1_700_000_000_000L), "alice",
+            listOf(com.health.openscale.sync.core.datatypes.OpenScaleMeasurementValue(
+                "builtin.steps", "Steps", "count", false, 1000f
+            )),
+            endDate = java.util.Date(1_700_000_060_000L),
+            recordKind = com.health.openscale.sync.core.datatypes.RecordKind.INTERVAL
+        )
+
+        listOf("MQTT", "InfluxDB", "Webhook", "Folder Backup").forEach { name ->
+            assertTrue("$name should accept weightless records", services.getValue(name).acceptsMeasurementForExport(steps))
+        }
+        listOf("Wger", "Endurain", "SparkyFitness").forEach { name ->
+            assertFalse("$name must stay body-only", services.getValue(name).acceptsMeasurementForExport(steps))
+        }
+    }
+
+    @Test
     fun healthConnectorContractAdvertisesMappingsAndDoesNotRegisterUnconfirmedVendors() {
         val connectors = BackendRegistry.create(context, prefs).filterIsInstance<HealthSourceConnector>()
 

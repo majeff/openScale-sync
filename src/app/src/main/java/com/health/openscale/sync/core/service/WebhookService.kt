@@ -72,6 +72,9 @@ class WebhookService(
         return result
     }
 
+    override fun supportsWeightlessMeasurement(measurement: OpenScaleMeasurement): Boolean =
+        measurement.values.isNotEmpty()
+
     override suspend fun insert(measurement: OpenScaleMeasurement): SyncResult<Unit> =
         withSync { it.insert(measurement) }
 
