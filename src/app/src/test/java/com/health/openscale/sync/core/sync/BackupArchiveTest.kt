@@ -57,6 +57,7 @@ class BackupArchiveTest {
         val original = OpenScaleMeasurement.fromValues(
             10, 3, Date(start), "",
             listOf(value("builtin.sleep_duration", 480f, "min")),
+            source = "provider:sleep.app?recordType=SleepSessionRecord&externalId=session-7",
             endDate = Date(end), recordKind = RecordKind.SESSION
         )
         val restored = BackupArchive.mergeFragments(
@@ -69,6 +70,21 @@ class BackupArchiveTest {
         assertEquals(end, restored.endDate?.time)
         assertEquals(RecordKind.SESSION, restored.recordKind)
         assertEquals(original.values, restored.values)
+        assertEquals(original.source, restored.source)
+    }
+
+    @Test
+    fun encodedSourceMetadataSurvivesBackupRestoreIdentity() {
+        val metadata = com.health.openscale.sync.core.service.HealthSourceMetadata(
+            platform = "google-health-connect",
+            sourceAppPackage = "com.example.health",
+            recordType = "SleepSessionRecord",
+            externalId = "client id/7"
+        )
+
+        assertEquals(metadata, com.health.openscale.sync.core.service.HealthSourceMetadata.decodeService(
+            metadata.encodeService("provider:com.health.openscale.sync/Folder Backup")
+        ))
     }
 
     @Test
@@ -98,18 +114,22 @@ class BackupArchiveTest {
     }
 
     @Test
-    fun mergeFragments_reassemblesOneMeasurementPerTimestamp() {
+    fun mergeFragments_reassemblesOneMeasurementPerIdAndPreservesSameTimeSources() {
         val time = LocalDate.parse("2025-03-04").atStartOfDay(utc).toInstant().toEpochMilli()
         val fragments = listOf(
-            OpenScaleMeasurement.fromValues(9, 3, Date(time), "", body()),
-            OpenScaleMeasurement.fromValues(9, 3, Date(time), "", clinical())
+            OpenScaleMeasurement.fromValues(9, 3, Date(time), "", body(), "provider:first.app?externalId=one"),
+            OpenScaleMeasurement.fromValues(9, 3, Date(time), "", clinical(), "provider:first.app?externalId=one"),
+            OpenScaleMeasurement.fromValues(10, 3, Date(time), "", body(), "provider:second.app?externalId=two"),
         )
 
         val merged = BackupArchive.mergeFragments(fragments)
 
-        assertEquals(1, merged.size)
-        assertEquals(4, merged.single().values.size)
-        assertEquals(80f, merged.single().weight)
+        assertEquals(2, merged.size)
+        val first = merged.single { it.id == 9 }
+        assertEquals(4, first.values.size)
+        assertEquals(80f, first.weight)
+        assertEquals("provider:first.app?externalId=one", first.source)
+        assertEquals("provider:second.app?externalId=two", merged.single { it.id == 10 }.source)
     }
 
     @Test

@@ -1,5 +1,6 @@
 package com.health.openscale.sync.core.service
 
+import java.net.URLDecoder
 import java.net.URLEncoder
 
 /**
@@ -25,6 +26,28 @@ data class HealthSourceMetadata(
     }
 
     private fun enc(value: String) = URLEncoder.encode(value, Charsets.UTF_8.name())
+
+    companion object {
+        /** 從 openScale provider 的可查詢 source 字串還原 connector metadata。 */
+        fun decodeService(source: String): HealthSourceMetadata? {
+            val query = source.substringAfter('?', missingDelimiterValue = "").substringBefore(" (")
+            if (query.isBlank()) return null
+            val fields = query.split('&').mapNotNull { pair ->
+                val key = pair.substringBefore('=', "")
+                val value = pair.substringAfter('=', "")
+                if (key.isBlank() || value.isBlank()) null else {
+                    URLDecoder.decode(key, Charsets.UTF_8.name()) to
+                        URLDecoder.decode(value, Charsets.UTF_8.name())
+                }
+            }.toMap()
+            return HealthSourceMetadata(
+                platform = fields["platform"] ?: return null,
+                sourceAppPackage = fields["sourcePackage"],
+                recordType = fields["recordType"] ?: return null,
+                externalId = fields["externalId"],
+            )
+        }
+    }
 }
 
 enum class ConnectorDirection {

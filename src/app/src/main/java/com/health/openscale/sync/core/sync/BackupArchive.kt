@@ -30,6 +30,7 @@ object BackupArchive {
         @SerializedName("values") val values: List<OpenScaleMeasurementValue>,
         @SerializedName("endMs") val endMs: Long? = null,
         @SerializedName("recordKind") val recordKind: RecordKind? = RecordKind.INSTANT,
+        @SerializedName("source") val source: String? = null,
     )
 
     data class Payload(
@@ -63,6 +64,7 @@ object BackupArchive {
                             categoryValues,
                             measurement.endDate?.time,
                             measurement.recordKind,
+                            measurement.source,
                         ))
                 }
         }
@@ -99,25 +101,28 @@ object BackupArchive {
             Date(entry.timeMs),
             "",
             entry.values,
+            source = entry.source,
             endDate = entry.endMs?.let(::Date),
             recordKind = entry.recordKind ?: RecordKind.INSTANT,
         )
     }
 
     fun mergeFragments(measurements: List<OpenScaleMeasurement>): List<OpenScaleMeasurement> =
-        measurements.groupBy { it.userId to it.date.time }.map { (key, fragments) ->
+        measurements.groupBy { Triple(it.userId, it.date.time, it.id) }.map { (_, fragments) ->
+            val first = fragments.first()
             val values = fragments.flatMap { it.values }.distinctBy { it.identity }
             val timed = fragments.firstOrNull { it.endDate != null || it.recordKind != RecordKind.INSTANT }
             OpenScaleMeasurement.fromValues(
-                fragments.first().id,
-                key.first,
-                Date(key.second),
+                first.id,
+                first.userId,
+                first.date,
                 "",
                 values,
+                source = fragments.firstNotNullOfOrNull { it.source },
                 endDate = timed?.endDate,
                 recordKind = timed?.recordKind ?: RecordKind.INSTANT,
             )
-        }.sortedWith(compareBy<OpenScaleMeasurement> { it.userId }.thenBy { it.date.time })
+        }.sortedWith(compareBy<OpenScaleMeasurement> { it.userId }.thenBy { it.date.time }.thenBy { it.id })
 
     internal fun groupOf(identity: String): String = when {
         identity in VITAL_IDENTITIES || identity.contains("blood_pressure") ||

@@ -90,6 +90,7 @@ class FolderBackupService(
                         valuesJson = com.google.gson.Gson().toJson(measurement.values),
                         endMs = measurement.endDate?.time,
                         recordKind = measurement.recordKind,
+                        source = measurement.source?.let(HealthSourceMetadata::decodeService),
                         userId = measurement.userId
                     )
                 }
