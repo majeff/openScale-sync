@@ -91,8 +91,6 @@ class HealthConnectService(
     sharedPreferences: SharedPreferences,
     private var healthConnectClient: HealthConnectClient? = null
 ) : ServiceInterface(context), HealthSourceConnector {
-    override val id: String = "google-health-connect"
-    override val displayName: String = "Google Health Connect"
     internal val writeRecordTypes: Set<String> = setOf(
         "WeightRecord", "BodyFatRecord", "BodyWaterMassRecord",
         "BoneMassRecord", "LeanBodyMassRecord", "BasalMetabolicRateRecord",
@@ -101,7 +99,42 @@ class HealthConnectService(
         "HeartRateRecord", "OxygenSaturationRecord", "BodyTemperatureRecord"
     )
     internal val readRecordTypes: Set<String> = writeRecordTypes - "BasalMetabolicRateRecord"
-    override val supportedRecordTypes: Set<String> = writeRecordTypes + readRecordTypes
+
+    private fun identitiesFor(recordType: String): Set<String> = when (recordType) {
+        "WeightRecord" -> setOf("builtin.weight")
+        "BodyFatRecord" -> setOf("builtin.fat")
+        "BodyWaterMassRecord" -> setOf("builtin.water")
+        "BoneMassRecord" -> setOf("builtin.bone")
+        "LeanBodyMassRecord" -> setOf("builtin.lbm")
+        "BasalMetabolicRateRecord" -> setOf("builtin.bmr")
+        "StepsRecord" -> setOf("builtin.steps")
+        "DistanceRecord" -> setOf("builtin.distance")
+        "ActiveCaloriesBurnedRecord" -> setOf("builtin.active_calories")
+        "TotalCaloriesBurnedRecord" -> setOf("builtin.total_calories")
+        "ExerciseSessionRecord" -> setOf("builtin.exercise_duration")
+        "SleepSessionRecord" -> setOf("builtin.sleep_duration")
+        "HeartRateRecord" -> setOf("builtin.heart_rate")
+        "OxygenSaturationRecord" -> setOf("builtin.oxygen_saturation")
+        "BodyTemperatureRecord" -> setOf("builtin.body_temperature")
+        else -> emptySet()
+    }
+
+    override val capabilities = HealthSourceCapabilities(
+        platformId = "google-health-connect",
+        displayName = "Google Health Connect",
+        recordMappings = writeRecordTypes.map { recordType ->
+            HealthRecordMapping(
+                recordType = recordType,
+                identities = identitiesFor(recordType),
+                directions = buildSet {
+                    add(ConnectorDirection.EXPORT)
+                    if (recordType in readRecordTypes) add(ConnectorDirection.IMPORT)
+                }
+            )
+        }.toSet(),
+        supportsAuthorization = true,
+        settingsEntry = true
+    )
     private val viewModel: HealthConnectViewModel = HealthConnectViewModel(sharedPreferences)//ViewModelProvider(context)[HealthConnectViewModel::class.java]
     private lateinit var healthConnectSync : HealthConnectSync
     private var historyReadAvailable by mutableStateOf(false)

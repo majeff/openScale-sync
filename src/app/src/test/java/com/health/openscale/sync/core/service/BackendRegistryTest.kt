@@ -3,6 +3,8 @@ package com.health.openscale.sync.core.service
 import android.app.Application
 import android.content.Context
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -46,6 +48,24 @@ class BackendRegistryTest {
         assertEquals(8, visible.size)
         assertEquals(listOf("MQTT", "Health Connect"), visibleReordered.take(2).map { it.viewModel().getName() })
         assertEquals(3, reordered.take(4).count(BackendRegistry::isHealthConnect))
+    }
+
+    @Test
+    fun healthConnectorContractAdvertisesMappingsAndDoesNotRegisterUnconfirmedVendors() {
+        val connectors = BackendRegistry.create(context, prefs).filterIsInstance<HealthSourceConnector>()
+
+        assertEquals(connectors.size, connectors.map { it.id }.toSet().size)
+        assertTrue(connectors.all { it.capabilities.settingsEntry && it.capabilities.supportsAuthorization })
+        assertTrue(connectors.flatMap { it.capabilities.recordMappings }.all {
+            it.recordType.isNotBlank() && it.identities.isNotEmpty() && it.directions.isNotEmpty()
+        })
+        assertFalse(connectors.any { it.id.contains("xiaomi") || it.id.contains("huawei") })
+
+        val main = connectors.single { it.id == "google-health-connect" }
+        val bmr = main.capabilities.recordMappings.single { it.recordType == "BasalMetabolicRateRecord" }
+        assertEquals(setOf(ConnectorDirection.EXPORT), bmr.directions)
+        assertTrue(main.capabilities.recordMappings.filterNot { it === bmr }
+            .all { ConnectorDirection.IMPORT in it.directions && ConnectorDirection.EXPORT in it.directions })
     }
 
     @Test

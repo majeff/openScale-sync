@@ -72,13 +72,27 @@ internal abstract class HealthConnectClinicalService(
     private var client: HealthConnectClient?,
     private val category: ClinicalCategory
 ) : ServiceInterface(context), HealthSourceConnector {
-    override val id: String = "google-health-connect-${category.name.lowercase()}"
-    override val displayName: String = "Google Health Connect"
-    override val supportedRecordTypes: Set<String> = setOf(
-        when (category) {
-            ClinicalCategory.BLOOD_PRESSURE -> "BloodPressureRecord"
-            ClinicalCategory.BLOOD_GLUCOSE -> "BloodGlucoseRecord"
-        }
+    override val capabilities = HealthSourceCapabilities(
+        platformId = "google-health-connect-${category.name.lowercase()}",
+        displayName = "Google Health Connect",
+        recordMappings = setOf(
+            HealthRecordMapping(
+                recordType = when (category) {
+                    ClinicalCategory.BLOOD_PRESSURE -> "BloodPressureRecord"
+                    ClinicalCategory.BLOOD_GLUCOSE -> "BloodGlucoseRecord"
+                },
+                identities = when (category) {
+                    ClinicalCategory.BLOOD_PRESSURE -> setOf(
+                        "builtin.systolic_pressure", "builtin.diastolic_pressure"
+                    )
+                    ClinicalCategory.BLOOD_GLUCOSE -> setOf(
+                        "builtin.blood_glucose", "builtin.glucose_meal_context"
+                    )
+                }
+            )
+        ),
+        supportsAuthorization = true,
+        settingsEntry = true
     )
     private lateinit var permissionLauncher: ActivityResultLauncher<Set<String>>
     private var historyReadAvailable by mutableStateOf(false)
