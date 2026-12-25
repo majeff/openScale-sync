@@ -88,6 +88,8 @@ class FolderBackupService(
                         timeMs = measurement.date.time,
                         weightKg = null,
                         valuesJson = com.google.gson.Gson().toJson(measurement.values),
+                        endMs = measurement.endDate?.time,
+                        recordKind = measurement.recordKind,
                         userId = measurement.userId
                     )
                 }
