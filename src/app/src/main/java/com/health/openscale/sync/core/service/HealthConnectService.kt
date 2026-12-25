@@ -57,11 +57,20 @@ import androidx.health.connect.client.HealthConnectClient
 import androidx.health.connect.client.HealthConnectFeatures
 import androidx.health.connect.client.PermissionController
 import androidx.health.connect.client.permission.HealthPermission
+import androidx.health.connect.client.records.ActiveCaloriesBurnedRecord
 import androidx.health.connect.client.records.BasalMetabolicRateRecord
 import androidx.health.connect.client.records.BodyFatRecord
+import androidx.health.connect.client.records.BodyTemperatureRecord
 import androidx.health.connect.client.records.BodyWaterMassRecord
 import androidx.health.connect.client.records.BoneMassRecord
+import androidx.health.connect.client.records.DistanceRecord
+import androidx.health.connect.client.records.ExerciseSessionRecord
+import androidx.health.connect.client.records.HeartRateRecord
 import androidx.health.connect.client.records.LeanBodyMassRecord
+import androidx.health.connect.client.records.OxygenSaturationRecord
+import androidx.health.connect.client.records.SleepSessionRecord
+import androidx.health.connect.client.records.StepsRecord
+import androidx.health.connect.client.records.TotalCaloriesBurnedRecord
 import androidx.health.connect.client.records.WeightRecord
 import androidx.lifecycle.coroutineScope
 import androidx.lifecycle.lifecycleScope
@@ -85,7 +94,10 @@ class HealthConnectService(
     override val displayName: String = "Google Health Connect"
     override val supportedRecordTypes: Set<String> = setOf(
         "WeightRecord", "BodyFatRecord", "BodyWaterMassRecord",
-        "BoneMassRecord", "LeanBodyMassRecord", "BasalMetabolicRateRecord"
+        "BoneMassRecord", "LeanBodyMassRecord", "BasalMetabolicRateRecord",
+        "StepsRecord", "DistanceRecord", "ActiveCaloriesBurnedRecord",
+        "TotalCaloriesBurnedRecord", "ExerciseSessionRecord", "SleepSessionRecord",
+        "HeartRateRecord", "OxygenSaturationRecord", "BodyTemperatureRecord"
     )
     private val viewModel: HealthConnectViewModel = HealthConnectViewModel(sharedPreferences)//ViewModelProvider(context)[HealthConnectViewModel::class.java]
     private lateinit var healthConnectSync : HealthConnectSync
@@ -100,6 +112,15 @@ class HealthConnectService(
         HealthPermission.getWritePermission(BoneMassRecord::class),
         HealthPermission.getWritePermission(BasalMetabolicRateRecord::class),
         HealthPermission.getWritePermission(LeanBodyMassRecord::class),
+        HealthPermission.getWritePermission(StepsRecord::class),
+        HealthPermission.getWritePermission(DistanceRecord::class),
+        HealthPermission.getWritePermission(ActiveCaloriesBurnedRecord::class),
+        HealthPermission.getWritePermission(TotalCaloriesBurnedRecord::class),
+        HealthPermission.getWritePermission(ExerciseSessionRecord::class),
+        HealthPermission.getWritePermission(SleepSessionRecord::class),
+        HealthPermission.getWritePermission(HeartRateRecord::class),
+        HealthPermission.getWritePermission(OxygenSaturationRecord::class),
+        HealthPermission.getWritePermission(BodyTemperatureRecord::class),
     )
 
     /**

@@ -23,10 +23,19 @@ import androidx.health.connect.client.PermissionController
 import androidx.health.connect.client.aggregate.AggregationResult
 import androidx.health.connect.client.aggregate.AggregationResultGroupedByDuration
 import androidx.health.connect.client.aggregate.AggregationResultGroupedByPeriod
+import androidx.health.connect.client.records.ActiveCaloriesBurnedRecord
 import androidx.health.connect.client.records.BasalMetabolicRateRecord
 import androidx.health.connect.client.records.BodyFatRecord
+import androidx.health.connect.client.records.BodyTemperatureRecord
 import androidx.health.connect.client.records.BodyWaterMassRecord
 import androidx.health.connect.client.records.BoneMassRecord
+import androidx.health.connect.client.records.DistanceRecord
+import androidx.health.connect.client.records.ExerciseSessionRecord
+import androidx.health.connect.client.records.HeartRateRecord
+import androidx.health.connect.client.records.OxygenSaturationRecord
+import androidx.health.connect.client.records.SleepSessionRecord
+import androidx.health.connect.client.records.StepsRecord
+import androidx.health.connect.client.records.TotalCaloriesBurnedRecord
 import androidx.health.connect.client.records.BloodGlucoseRecord
 import androidx.health.connect.client.records.BloodPressureRecord
 import androidx.health.connect.client.records.LeanBodyMassRecord
@@ -48,6 +57,7 @@ import androidx.health.connect.client.units.Mass
 import androidx.health.connect.client.units.Percentage
 import com.health.openscale.sync.core.datatypes.OpenScaleMeasurement
 import com.health.openscale.sync.core.datatypes.OpenScaleMeasurementValue
+import com.health.openscale.sync.core.datatypes.RecordKind
 import com.health.openscale.sync.core.service.SyncResult
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -329,6 +339,56 @@ class HealthConnectSyncTest {
             ) + extra
         )
 
+    @Test
+    fun timedHealthValuesPreserveStartEndAndStableRecordIds() = runTest {
+        val start = Date(1_000_000L)
+        val end = Date(1_060_000L)
+        val timed = OpenScaleMeasurement.fromValues(
+            99, 1, start, "alice",
+            listOf(
+                mv("STEPS", "count", 1200f),
+                mv("DISTANCE", "m", 950f),
+                mv("ACTIVE_CALORIES", "kcal", 40f),
+                mv("TOTAL_CALORIES", "kcal", 65f),
+                mv("EXERCISE_DURATION", "min", 1f),
+                mv("SLEEP_DURATION", "min", 1f),
+                mv("HEART_RATE", "/min", 72f),
+                mv("OXYGEN_SATURATION", "%", 98f),
+                mv("BODY_TEMPERATURE", "Cel", 36.7f),
+            ),
+            endDate = end,
+            recordKind = RecordKind.SESSION,
+        )
+
+        assertTrue(sync.insert(timed) is SyncResult.Success)
+        val records = client.written.last()
+        assertEquals(9, records.size)
+        assertTrue(records.filterIsInstance<StepsRecord>().single().count == 1200L)
+        assertEquals(start.toInstant(), records.filterIsInstance<StepsRecord>().single().startTime)
+        assertEquals(end.toInstant(), records.filterIsInstance<StepsRecord>().single().endTime)
+        assertEquals(start.toInstant(), records.filterIsInstance<ExerciseSessionRecord>().single().startTime)
+        assertEquals(end.toInstant(), records.filterIsInstance<SleepSessionRecord>().single().endTime)
+        assertEquals(72L, records.filterIsInstance<HeartRateRecord>().single().samples.single().beatsPerMinute)
+        assertEquals(98.0, records.filterIsInstance<OxygenSaturationRecord>().single().percentage.value, 0.0)
+        assertEquals(36.7, records.filterIsInstance<BodyTemperatureRecord>().single().temperature.inCelsius, 0.001)
+        assertEquals(
+            listOf("99_steps", "99_distance", "99_active_calories", "99_total_calories", "99_exercise", "99_sleep", "99_heart_rate", "99_oxygen_saturation", "99_body_temperature"),
+            records.map { it.metadata.clientRecordId }
+        )
+        assertTrue(records.any { it is DistanceRecord })
+        assertTrue(records.any { it is ActiveCaloriesBurnedRecord })
+        assertTrue(records.any { it is TotalCaloriesBurnedRecord })
+    }
+
+    @Test
+    fun timedHealthValuesRejectMissingEndDate() {
+        val interval = OpenScaleMeasurement.fromValues(
+            100, 1, Date(1_000_000L), "alice", listOf(mv("STEPS", "count", 10f)),
+            recordKind = RecordKind.INTERVAL,
+        )
+        assertNotNull(sync.rejectionReason(interval))
+    }
+
     /** The clientRecordIds of the last write — that is what Health Connect upserts on. */
     private fun lastWrittenIds() = client.written.last().map { it.metadata.clientRecordId }
 
@@ -392,7 +452,15 @@ class HealthConnectSyncTest {
     fun update_deletesNothing_whenEveryValueIsPresent() = runTest {
         sync.update(measurement(extra = listOf(mv("LBM", "kg", 60f), mv("BONE", "kg", 3f), mv("BMR", "kcal", 1600f))))
 
-        assertTrue(client.deleted.isEmpty())
+        assertEquals(
+            setOf(
+                StepsRecord::class, DistanceRecord::class, ActiveCaloriesBurnedRecord::class,
+                TotalCaloriesBurnedRecord::class, ExerciseSessionRecord::class,
+                SleepSessionRecord::class, HeartRateRecord::class,
+                OxygenSaturationRecord::class, BodyTemperatureRecord::class,
+            ),
+            client.deleted.map { it.first }.toSet()
+        )
     }
 
     @Test
@@ -419,7 +487,7 @@ class HealthConnectSyncTest {
 
         assertTrue(result is SyncResult.Success)
         // 相隔一毫秒的量測必須保留，不能只檢查不同日期的紀錄。
-        assertEquals(6, client.deleted.size)
+        assertEquals(15, client.deleted.size)
         client.deleted.forEach { (_, range) ->
             assertEquals(time.toInstant(), range.startTime)
             assertEquals(time.toInstant().plusMillis(1), range.endTime)

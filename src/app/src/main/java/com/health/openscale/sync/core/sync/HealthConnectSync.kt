@@ -19,20 +19,34 @@ package com.health.openscale.sync.core.sync
 
 import androidx.annotation.VisibleForTesting
 import androidx.health.connect.client.HealthConnectClient
+import androidx.health.connect.client.records.ActiveCaloriesBurnedRecord
 import androidx.health.connect.client.records.BasalMetabolicRateRecord
 import androidx.health.connect.client.records.BodyFatRecord
+import androidx.health.connect.client.records.BodyTemperatureRecord
+import androidx.health.connect.client.records.BodyTemperatureMeasurementLocation
 import androidx.health.connect.client.records.BodyWaterMassRecord
 import androidx.health.connect.client.records.BoneMassRecord
+import androidx.health.connect.client.records.DistanceRecord
+import androidx.health.connect.client.records.ExerciseSessionRecord
+import androidx.health.connect.client.records.HeartRateRecord
 import androidx.health.connect.client.records.LeanBodyMassRecord
+import androidx.health.connect.client.records.OxygenSaturationRecord
 import androidx.health.connect.client.records.Record
+import androidx.health.connect.client.records.SleepSessionRecord
+import androidx.health.connect.client.records.StepsRecord
+import androidx.health.connect.client.records.TotalCaloriesBurnedRecord
 import androidx.health.connect.client.records.WeightRecord
 import androidx.health.connect.client.records.metadata.Metadata
 import androidx.health.connect.client.request.ReadRecordsRequest
 import androidx.health.connect.client.time.TimeRangeFilter
+import androidx.health.connect.client.units.Energy
+import androidx.health.connect.client.units.Length
 import androidx.health.connect.client.units.Mass
 import androidx.health.connect.client.units.Percentage
 import androidx.health.connect.client.units.Power
+import androidx.health.connect.client.units.Temperature
 import com.health.openscale.sync.core.datatypes.OpenScaleMeasurement
+import com.health.openscale.sync.core.datatypes.RecordKind
 import com.health.openscale.sync.core.service.SyncResult
 import timber.log.Timber
 import java.time.Instant
@@ -58,19 +72,19 @@ class HealthConnectSync(private var healthConnectClient: HealthConnectClient) : 
      */
     @VisibleForTesting
     internal fun rejectionReason(measurement: OpenScaleMeasurement, now: Instant = Instant.now()): String? {
-        // Platform-side check in InstantRecord: a record must not be timed in the future. Scales with
-        // their own (mis-set) clock produce these, so it is worth skipping rather than failing —
-        // once the wall clock catches up, the next reconcile sends it without any user action.
-        val instant = measurement.date.toInstant()
-        if (instant.isAfter(now)) return "date $instant is in the future"
+        val start = measurement.date.toInstant()
+        if (start.isAfter(now)) return "date $start is in the future"
+        val end = measurement.endDate?.toInstant()
+        if (measurement.recordKind != RecordKind.INSTANT && end == null) {
+            return "${measurement.recordKind} record is missing end date"
+        }
+        if (end != null && end.isBefore(start)) return "end date $end is before $start"
+        if (end?.isAfter(now) == true) return "end date $end is in the future"
 
-        // buildRecords() derives the water and fat records from the weight, so 0 kg is not a
-        // record set this layer can build — Health Connect would store it as a real weigh-in.
-        if (measurement.weight <= 0f) return "weight is ${measurement.weight}"
+        val isBodyMeasurement = measurement.weight > 0f || measurement.values.any { it.isBuiltin("WEIGHT") }
+        if (measurement.weight <= 0f && !hasTimedHealthValues(measurement)) return "weight is ${measurement.weight}"
 
-        // Mass records: <= 1000 kg. A percentage <= 100 with a weight <= 1000 kg can never
-        // exceed that for the derived water/lean/bone masses, so the percent limits below cover them.
-        outOfRange("weight", measurement.weight, MAX_WEIGHT_KG)?.let { return it }
+        if (isBodyMeasurement) outOfRange("weight", measurement.weight, MAX_WEIGHT_KG)?.let { return it }
         // Optional values are only built when present and > 0 (see buildRecords), so only those
         // need checking.
         fat(measurement)?.let { outOfRange("body fat", it, MAX_PERCENT) }?.let { return it }
@@ -78,8 +92,22 @@ class HealthConnectSync(private var healthConnectClient: HealthConnectClient) : 
         lbm(measurement)?.let { outOfRange("lean body mass", it, MAX_PERCENT) }?.let { return it }
         bone(measurement)?.let { outOfRange("bone", it, MAX_PERCENT) }?.let { return it }
 
-        val bmr = measurement.values.firstOrNull { it.isBuiltin("BMR") }?.value ?: 0f
+        val bmr = builtinValue(measurement, "BMR") ?: 0f
         if (bmr > 0f) outOfRange("BMR", bmr, MAX_BMR_KCAL_PER_DAY)?.let { return it }
+        builtinValue(measurement, "OXYGEN_SATURATION")?.let {
+            outOfRange("oxygen saturation", it, MAX_PERCENT)?.let { reason -> return reason }
+        }
+        builtinValue(measurement, "HEART_RATE")?.let {
+            outOfRange("heart rate", it, MAX_HEART_RATE_BPM)?.let { reason -> return reason }
+        }
+        builtinValue(measurement, "BODY_TEMPERATURE")?.let {
+            outOfRange("body temperature", it, MAX_BODY_TEMPERATURE_C)?.let { reason -> return reason }
+        }
+        TIMED_VALUE_IDENTITIES.forEach { key ->
+            builtinValue(measurement, key)?.let {
+                outOfRange(key, it, Float.MAX_VALUE)?.let { reason -> return reason }
+            }
+        }
 
         return null
     }
@@ -89,6 +117,12 @@ class HealthConnectSync(private var healthConnectClient: HealthConnectClient) : 
     private fun water(m: OpenScaleMeasurement) = m.water?.takeIf { it > 0f }
     private fun lbm(m: OpenScaleMeasurement) = m.lbm?.takeIf { it > 0f }
     private fun bone(m: OpenScaleMeasurement) = m.bone?.takeIf { it > 0f }
+
+    private fun builtinValue(m: OpenScaleMeasurement, key: String): Float? =
+        m.values.firstOrNull { it.isBuiltin(key) }?.value
+
+    private fun hasTimedHealthValues(m: OpenScaleMeasurement): Boolean =
+        TIMED_VALUE_IDENTITIES.any { key -> builtinValue(m, key) != null }
 
     /** Health Connect's requireNonNegative is `value >= 0`, which NaN fails too — mirror that here. */
     private fun outOfRange(name: String, value: Float, max: Float): String? =
@@ -106,7 +140,7 @@ class HealthConnectSync(private var healthConnectClient: HealthConnectClient) : 
     private fun buildRecords(measurement: OpenScaleMeasurement): List<Record> {
         val records = mutableListOf<Record>()
 
-        records.add(buildWeightRecord(measurement))
+        if (measurement.weight > 0f) records.add(buildWeightRecord(measurement))
         water(measurement)?.let { records.add(buildWaterRecord(measurement, it)) }
         fat(measurement)?.let { records.add(buildFatRecord(measurement, it)) }
         lbm(measurement)?.let { records.add(buildLeanBodyMassRecord(measurement, it)) }
@@ -116,6 +150,15 @@ class HealthConnectSync(private var healthConnectClient: HealthConnectClient) : 
         if (bmrValue > 0f) {
             records.add(buildBMRRecord(measurement))
         }
+        buildStepsRecord(measurement)?.let(records::add)
+        buildDistanceRecord(measurement)?.let(records::add)
+        buildActiveCaloriesRecord(measurement)?.let(records::add)
+        buildTotalCaloriesRecord(measurement)?.let(records::add)
+        buildExerciseRecord(measurement)?.let(records::add)
+        buildSleepRecord(measurement)?.let(records::add)
+        buildHeartRateRecord(measurement)?.let(records::add)
+        buildOxygenRecord(measurement)?.let(records::add)
+        buildTemperatureRecord(measurement)?.let(records::add)
 
         return records
     }
@@ -348,6 +391,107 @@ class HealthConnectSync(private var healthConnectClient: HealthConnectClient) : 
         )
     }
 
+    private fun offsetAt(instant: Instant) = ZoneId.systemDefault().rules.getOffset(instant)
+
+    private fun buildStepsRecord(measurement: OpenScaleMeasurement): StepsRecord? {
+        val count = builtinValue(measurement, "STEPS") ?: return null
+        val start = measurement.date.toInstant()
+        val end = measurement.endDate?.toInstant() ?: return null
+        return StepsRecord(
+            startTime = start, startZoneOffset = offsetAt(start),
+            endTime = end, endZoneOffset = offsetAt(end),
+            count = count.toLong(), metadata = buildMetadata(measurement, "steps")
+        )
+    }
+
+    private fun buildDistanceRecord(measurement: OpenScaleMeasurement): DistanceRecord? {
+        val value = builtinValue(measurement, "DISTANCE") ?: return null
+        val start = measurement.date.toInstant()
+        val end = measurement.endDate?.toInstant() ?: return null
+        return DistanceRecord(
+            startTime = start, startZoneOffset = offsetAt(start),
+            endTime = end, endZoneOffset = offsetAt(end),
+            distance = Length.meters(value.toDouble()), metadata = buildMetadata(measurement, "distance")
+        )
+    }
+
+    private fun buildActiveCaloriesRecord(measurement: OpenScaleMeasurement): ActiveCaloriesBurnedRecord? {
+        val value = builtinValue(measurement, "ACTIVE_CALORIES") ?: return null
+        val start = measurement.date.toInstant()
+        val end = measurement.endDate?.toInstant() ?: return null
+        return ActiveCaloriesBurnedRecord(
+            startTime = start, startZoneOffset = offsetAt(start),
+            endTime = end, endZoneOffset = offsetAt(end),
+            energy = Energy.kilocalories(value.toDouble()), metadata = buildMetadata(measurement, "active_calories")
+        )
+    }
+
+    private fun buildTotalCaloriesRecord(measurement: OpenScaleMeasurement): TotalCaloriesBurnedRecord? {
+        val value = builtinValue(measurement, "TOTAL_CALORIES") ?: return null
+        val start = measurement.date.toInstant()
+        val end = measurement.endDate?.toInstant() ?: return null
+        return TotalCaloriesBurnedRecord(
+            startTime = start, startZoneOffset = offsetAt(start),
+            endTime = end, endZoneOffset = offsetAt(end),
+            energy = Energy.kilocalories(value.toDouble()), metadata = buildMetadata(measurement, "total_calories")
+        )
+    }
+
+    private fun buildExerciseRecord(measurement: OpenScaleMeasurement): ExerciseSessionRecord? {
+        if (builtinValue(measurement, "EXERCISE_DURATION") == null) return null
+        val start = measurement.date.toInstant()
+        val end = measurement.endDate?.toInstant() ?: return null
+        return ExerciseSessionRecord(
+            startTime = start, startZoneOffset = offsetAt(start),
+            endTime = end, endZoneOffset = offsetAt(end),
+            metadata = buildMetadata(measurement, "exercise"),
+            exerciseType = ExerciseSessionRecord.EXERCISE_TYPE_OTHER_WORKOUT
+        )
+    }
+
+    private fun buildSleepRecord(measurement: OpenScaleMeasurement): SleepSessionRecord? {
+        if (builtinValue(measurement, "SLEEP_DURATION") == null) return null
+        val start = measurement.date.toInstant()
+        val end = measurement.endDate?.toInstant() ?: return null
+        return SleepSessionRecord(
+            startTime = start, startZoneOffset = offsetAt(start),
+            endTime = end, endZoneOffset = offsetAt(end),
+            metadata = buildMetadata(measurement, "sleep")
+        )
+    }
+
+    private fun buildHeartRateRecord(measurement: OpenScaleMeasurement): HeartRateRecord? {
+        val value = builtinValue(measurement, "HEART_RATE") ?: return null
+        val start = measurement.date.toInstant()
+        val end = measurement.endDate?.toInstant()?.takeIf { it > start } ?: start.plusMillis(1)
+        return HeartRateRecord(
+            startTime = start, startZoneOffset = offsetAt(start),
+            endTime = end, endZoneOffset = offsetAt(end),
+            samples = listOf(HeartRateRecord.Sample(start, value.toLong())),
+            metadata = buildMetadata(measurement, "heart_rate")
+        )
+    }
+
+    private fun buildOxygenRecord(measurement: OpenScaleMeasurement): OxygenSaturationRecord? {
+        val value = builtinValue(measurement, "OXYGEN_SATURATION") ?: return null
+        val time = measurement.date.toInstant()
+        return OxygenSaturationRecord(
+            time = time, zoneOffset = offsetAt(time),
+            percentage = Percentage(value.toDouble()), metadata = buildMetadata(measurement, "oxygen_saturation")
+        )
+    }
+
+    private fun buildTemperatureRecord(measurement: OpenScaleMeasurement): BodyTemperatureRecord? {
+        val value = builtinValue(measurement, "BODY_TEMPERATURE") ?: return null
+        val time = measurement.date.toInstant()
+        return BodyTemperatureRecord(
+            time = time, zoneOffset = offsetAt(time),
+            temperature = Temperature.celsius(value.toDouble()),
+            metadata = buildMetadata(measurement, "body_temperature"),
+            measurementLocation = BodyTemperatureMeasurementLocation.MEASUREMENT_LOCATION_UNKNOWN
+        )
+    }
+
     private fun buildWeightRecord(measurement: OpenScaleMeasurement): WeightRecord {
         val measurementInstant = measurement.date.toInstant()
         val zoneOffset = ZoneId.systemDefault().rules.getOffset(measurementInstant)
@@ -429,7 +573,16 @@ class HealthConnectSync(private var healthConnectClient: HealthConnectClient) : 
             BodyWaterMassRecord::class,
             LeanBodyMassRecord::class,
             BasalMetabolicRateRecord::class,
-            BoneMassRecord::class
+            BoneMassRecord::class,
+            StepsRecord::class,
+            DistanceRecord::class,
+            ActiveCaloriesBurnedRecord::class,
+            TotalCaloriesBurnedRecord::class,
+            ExerciseSessionRecord::class,
+            SleepSessionRecord::class,
+            HeartRateRecord::class,
+            OxygenSaturationRecord::class,
+            BodyTemperatureRecord::class,
         )
 
         /**
@@ -446,5 +599,11 @@ class HealthConnectSync(private var healthConnectClient: HealthConnectClient) : 
         private const val MAX_WEIGHT_KG = 1_000f
         private const val MAX_PERCENT = 100f
         private const val MAX_BMR_KCAL_PER_DAY = 10_000f
+        private const val MAX_HEART_RATE_BPM = 300f
+        private const val MAX_BODY_TEMPERATURE_C = 100f
+        private val TIMED_VALUE_IDENTITIES = setOf(
+            "STEPS", "DISTANCE", "EXERCISE_DURATION", "ACTIVE_CALORIES", "TOTAL_CALORIES",
+            "SLEEP_DURATION", "HEART_RATE", "OXYGEN_SATURATION", "BODY_TEMPERATURE",
+        )
     }
 }
