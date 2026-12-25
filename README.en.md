@@ -14,8 +14,8 @@ computers, and disable it after testing.
 
 > [!NOTE]
 > The generic inbound transport can carry readings without weight with openScale provider API v5
-> or newer. Health Connect supports two-way blood-pressure synchronization and blood-glucose
-> export; glucose import is not supported. Uric acid has no standard Health Connect record type
+> or newer. Health Connect supports two-way synchronization for blood pressure and blood glucose,
+> including glucose value and meal context. Uric acid has no standard Health Connect record type
 > and remains local to openScale. In generic backend payloads, the four new built-in clinical keys
 > retain the `builtin.` prefix to distinguish them from legacy custom fields with the same name.
 
@@ -29,6 +29,16 @@ computers, and disable it after testing.
 * ***On-Demand Full Synchronization:*** Initiate a complete data synchronization manually whenever needed.
 * ***Automatic Retry:*** A sync that could not be delivered is retried on its own with the current data, and any measurement still waiting is shown to you.
 * ***Multi-User Aware:*** MQTT, InfluxDB and Webhook keep every openScale user separate; Health Connect, Wger, Endurain and SparkyFitness sync the user you select.
+
+## Device validation notes
+
+The maintainer's primary device-validation environment currently includes Google Health Connect, folder backup, BDR208, and QN-Scale. The QN analysis baseline is YunKangBao device firmware `V49.0`. Its protocol can return timestamped stored-history 0xB4 records, but openScale currently only acknowledges them to avoid importing another user's records; QN history is not yet imported into openScale. Refer to each Release and device log for the tested scope and versions.
+
+## MQTT compatibility format
+
+- A single-measurement payload keeps its existing fields and may add `endDate` (the same MQTT date format as `date`) and `recordKind` (`INSTANT`, `INTERVAL`, or `SESSION`). Existing numeric fields are unchanged.
+- The retained history payload keeps the existing `fields`, `units`, and `rows` structure and column order. Optional `timing` entries align with `rows` and contain `end_date_ms` and `record_kind`, so existing consumers can ignore them safely.
+- Generic `values` use stable builtin identities for steps, distance, active/total calories, exercise, sleep, and vitals without changing the established canonical columns.
 * ***Configurable Service Activation:*** Easily enable or disable individual external services to tailor your synchronization preferences.
 * ***Intelligent Foreground Service:*** Utilizes a foreground service that activates only when required, minimizing battery consumption.
 * ***Intuitive User Interface:*** Enjoy a user-friendly graphical interface for effortless navigation and control.

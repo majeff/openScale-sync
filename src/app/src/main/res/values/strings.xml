@@ -115,7 +115,7 @@
     <string name="health_connect_clinical_settings">Clinical data settings</string>
     <string name="health_connect_blood_pressure">Blood pressure</string>
     <string name="health_connect_blood_glucose">Blood glucose</string>
-    <string name="clinical_glucose_export_only">Blood glucose is exported to Health Connect. Import is not supported.</string>
+    <string name="clinical_glucose_bidirectional">Blood glucose measurements and meal context are synchronized in both directions with Health Connect.</string>
     <string name="clinical_glucose_disclosure_write">openScale sync writes your openScale blood glucose measurements and meal context to Health Connect so other health apps can use them.</string>
     <string name="clinical_glucose_disclosure_read">openScale sync reads blood glucose measurements and meal context from other Health Connect apps and adds them to the selected openScale user.</string>
     <string name="clinical_glucose_rationale">If blood glucose sync is enabled, blood glucose measurements and their meal context are written to Health Connect.</string>

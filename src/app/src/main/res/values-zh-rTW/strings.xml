@@ -85,7 +85,7 @@
     <string name="health_connect_clinical_settings">臨床資料設定</string>
     <string name="health_connect_blood_pressure">血壓</string>
     <string name="health_connect_blood_glucose">血糖</string>
-    <string name="clinical_glucose_export_only">血糖資料會匯出至 Health Connect，目前不支援匯入。</string>
+    <string name="clinical_glucose_bidirectional">血糖量測及餐別可與 Health Connect 雙向同步。</string>
     <string name="clinical_glucose_disclosure_write">openScale sync 會將 openScale 的血糖量測及餐別寫入 Health Connect，供其他健康應用程式使用。</string>
     <string name="clinical_glucose_disclosure_read">openScale sync 會讀取其他 Health Connect 應用程式的血糖量測及餐別，並加入所選的 openScale 使用者。</string>
     <string name="clinical_glucose_rationale">若啟用血糖同步，血糖量測及餐別會寫入 Health Connect。</string>

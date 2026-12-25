@@ -287,7 +287,7 @@ internal abstract class HealthConnectClinicalService(
                     serviceName = vm.getName()
                 )
             } else {
-                Text(stringResource(R.string.clinical_glucose_export_only))
+                Text(stringResource(R.string.clinical_glucose_bidirectional))
             }
             if (!vm.connectAvailable.value) {
                 Text(stringResource(R.string.health_connect_not_available_text))

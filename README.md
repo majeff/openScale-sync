@@ -22,15 +22,26 @@ openScale-sync 將 openScale 的量測資料同步至外部服務。既有體重
 - 從 Health Connect、Wger 或 MQTT 匯入資料；可依服務選擇匯入、匯出或雙向同步。
 - 可選背景同步、手動完整同步、失敗重試與待同步紀錄顯示。
 - MQTT、InfluxDB、Webhook 支援多使用者；其他服務同步所選使用者。
+
+## MQTT 相容格式
+
+- 單筆量測維持既有欄位，新增可選 `endDate`（epoch millis）與 `recordKind`（`INSTANT`／`INTERVAL`／`SESSION`）。既有數值欄位不變。
+- history 保留既有 `fields`／`units`／`rows` 結構與欄位順序；另加對齊 rows 的可選 `timing` 陣列，每項為 `end_date_ms` 與 `record_kind`。既有消費者可以忽略 `timing`。
+- `values` 使用 stable builtin identity；步數、距離、活動熱量、睡眠、運動及生命徵象可透過此 generic payload 傳輸，不改變既有 canonical 欄位。
 - 可個別啟用服務，並視需要啟動前景服務。
 
 ## 血壓、血糖與尿酸開發狀態
 
-無體重紀錄的通用匯入需要 openScale provider API v5 以上。Health Connect 已支援血壓雙向同步與血糖匯出；血糖匯入目前不支援。尿酸沒有對應的一般 Health Connect 健康資料類型，先保留在 openScale。
+無體重紀錄的通用匯入需要 openScale provider API v5 以上。Health Connect 已支援血壓與血糖雙向同步；血糖值及餐別會連同量測時間與外部來源識別保存。尿酸沒有對應的一般 Health Connect 健康資料類型，先保留在 openScale。
 
 通用後端資料中，四個新內建生命徵象欄位保留 `builtin.` 前綴，避免與舊版同名自訂欄位混淆。既有體重欄位名稱不變。
 
-Health Connect 是裝置上的資料交換層，不等於雲端備份。資料夾備份由 Android 系統目錄選取器授權，只能讀寫使用者選取的資料夾；該位置可為本機儲存空間或已安裝雲端 App 提供的 provider。備份以 gzip 壓縮，並依使用者、類別及年份分割檔案，不需要 Google OAuth。
+Health Connect 是裝置上的資料交換層，不等於雲端備份。
+資料夾備份由 Android 系統目錄選取器授權，只能讀寫使用者選取的資料夾；該位置可為本機儲存空間或已安裝雲端 App 提供的 provider。備份以 gzip 壓縮，並依使用者、類別及年份分割檔案，不需要 Google OAuth。
+
+## 實機驗證備註
+
+目前維護者的主要實機驗證環境包含 Google Health Connect、資料夾備份、BDR208，以及雲康寶實機韌體 `V49.0`。該協定確認可回傳含時間的 0xB4 儲存歷史，但 openScale 目前只確認接收後的資料完整性並回覆，避免跨使用者誤匯入；尚未將 QN 歷史匯入 openScale。各版本的實測項目與版本號以 Release 說明及裝置日誌為準；其他裝置或前端版本仍需獨立驗證。
 
 ## 隱私、問題與貢獻
 

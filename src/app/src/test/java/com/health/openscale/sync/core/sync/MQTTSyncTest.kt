@@ -120,6 +120,22 @@ class MQTTSyncTest {
         assertEquals(null, rows[0][2])
     }
 
+    @Suppress("UNCHECKED_CAST")
+    @Test
+    fun historyCarriesEndTimeAndRecordKind() {
+        val m = OpenScaleMeasurement.fromValues(
+            1, 1, Date(1000L), "alice", listOf(mv("STEPS", "count", 1200f)),
+            endDate = Date(2000L),
+            recordKind = com.health.openscale.sync.core.datatypes.RecordKind.INTERVAL
+        )
+        val payload = MQTTSync.buildHistoryPayload(listOf(m))
+        val rows = payload["rows"] as List<List<Any?>>
+        val timing = payload["timing"] as List<Map<String, Any?>>
+        assertEquals(1000L, rows.single()[0])
+        assertEquals(2000L, timing.single()["end_date_ms"])
+        assertEquals("INTERVAL", timing.single()["record_kind"])
+    }
+
     // --- Optional topic prefix -------------------------------------------------------------
 
     @Test

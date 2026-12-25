@@ -312,7 +312,10 @@ class MQTTSync(
                 row
             }
 
-            return mapOf("fields" to fields, "units" to units, "rows" to rows)
+            val timing = measurements.sortedBy { it.date.time }.map { measurement ->
+                mapOf("end_date_ms" to measurement.endDate?.time, "record_kind" to measurement.recordKind.name)
+            }
+            return mapOf("fields" to fields, "units" to units, "rows" to rows, "timing" to timing)
         }
     }
 }

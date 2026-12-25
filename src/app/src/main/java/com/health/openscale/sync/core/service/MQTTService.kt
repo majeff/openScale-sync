@@ -42,6 +42,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
 import com.health.openscale.sync.R
 import com.health.openscale.sync.core.datatypes.OpenScaleMeasurement
+import com.health.openscale.sync.core.datatypes.RecordKind
+import com.google.gson.GsonBuilder
 import com.health.openscale.sync.core.model.MQTTViewModel
 import com.health.openscale.sync.core.model.OpenScaleViewModel
 import com.health.openscale.sync.core.model.ViewModelInterface
@@ -114,17 +116,37 @@ class MQTTService(
         if (payload.isBlank()) return null
         return runCatching {
             val o = JSONObject(payload)
-            val date = o.optLong("date", 0L)
-            if (date == 0L || !o.has("weight")) return@runCatching null
+            val date = parseDateMsValue(o, "date") ?: return@runCatching null
+            if (!o.has("weight") && !o.has("values")) return@runCatching null
             InboundMeasurement(
                 timeMs = date,
-                weightKg = o.getDouble("weight").toFloat(),
+                weightKg = if (o.has("weight")) o.getDouble("weight").toFloat() else null,
                 fatPct = if (o.has("body_fat")) o.getDouble("body_fat").toFloat() else null,
                 waterPct = if (o.has("water")) o.getDouble("water").toFloat() else null,
                 valuesJson = if (o.has("values")) o.getJSONArray("values").toString() else null,
+                endMs = parseDateMsValue(o, "endDate"),
+                recordKind = runCatching {
+                    RecordKind.valueOf(o.optString("recordKind", "INSTANT"))
+                }.getOrDefault(RecordKind.INSTANT),
                 userId = if (o.has("userId")) o.optInt("userId") else topicUser
             )
         }.getOrNull()
+    }
+
+    companion object {
+        private val mqttGson = GsonBuilder().setDateFormat("yyyy-MM-dd'T'HH:mmZ").create()
+
+        internal fun parseDateMsValue(json: JSONObject, key: String): Long? {
+            if (!json.has(key) || json.isNull(key)) return null
+            return when (val value = json.opt(key)) {
+                is Number -> value.toLong()
+                is String -> value.toLongOrNull() ?: runCatching {
+                    mqttGson.fromJson(mqttGson.toJson(value), Date::class.java)?.time
+                }.getOrNull()
+                null -> null
+                else -> null
+            }
+        }
     }
 
     // Determines the installed openScale version ("<versionName> (API <apiVersion>)") for the
