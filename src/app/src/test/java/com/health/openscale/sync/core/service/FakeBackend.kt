@@ -245,6 +245,8 @@ class FakeBackend(
         else -> scripted.removeFirst()
     }
 
+    suspend fun bodyDayValue(measurement: OpenScaleMeasurement): OpenScaleMeasurement = dayValue(measurement)
+
     override suspend fun connect() { wire += "connect" }
 
     override suspend fun insert(measurement: OpenScaleMeasurement): SyncResult<Unit> {

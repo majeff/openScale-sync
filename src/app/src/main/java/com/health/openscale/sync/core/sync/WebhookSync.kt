@@ -25,14 +25,16 @@ class WebhookSync(
         timeZone = TimeZone.getTimeZone("UTC")
     }
 
-    private fun measurementToMap(m: OpenScaleMeasurement): MutableMap<String, Any> =
+    internal fun measurementToMap(m: OpenScaleMeasurement): MutableMap<String, Any> =
         mutableMapOf<String, Any>(
             "id" to m.id,
             "userId" to m.userId,
             "username" to m.username,
             "date" to dateFormat.format(m.date),
+            "recordKind" to m.recordKind.name,
             "weight" to m.weight
         )
+            .also { map -> m.endDate?.let { map["endDate"] = dateFormat.format(it) } }
             // Optional metrics only when openScale has them — never a stand-in 0.
             .also { map ->
                 m.body_fat?.let { map["body_fat"] = it }
@@ -45,12 +47,14 @@ class WebhookSync(
                     map["values"] = m.values.map { v ->
                         mutableMapOf<String, Any>(
                             "key" to v.backendKey(),
+                            "identity" to v.identity,
                             "name" to v.name,
                             "unit" to v.unit,
                             "isDerived" to v.isDerived
                         ).also { e ->
                             v.value?.let { e["value"] = it }
                             v.text?.let { e["text"] = it }
+                            v.source?.let { e["source"] = it }
                         }
                     }
                 }

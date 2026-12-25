@@ -113,6 +113,15 @@ class ServiceInterfaceTest {
     }
 
     @Test
+    fun bodyDailyEndpointDoesNotSelectLaterWeightlessRecord() = runTest {
+        val body = m(1, 1000)
+        openScale.put(body, mNoWeight(2, 3000))
+
+        assertEquals(body.id, backend.bodyDayValue(body).id)
+        assertTrue(backend.bodyDayValue(body).hasValidWeight())
+    }
+
+    @Test
     fun categoryAbsenceDeletesOnlyPreviouslyExportedCategoryInBothPaths() = runTest {
         backend.useGlucoseCategory()
         openScale.providerApiVersion = 6

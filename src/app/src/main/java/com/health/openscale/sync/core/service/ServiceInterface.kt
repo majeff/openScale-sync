@@ -998,7 +998,7 @@ abstract class ServiceInterface (
 
     /** What [m]'s day shows once [m] is written: [m], unless [all] has a later measurement that day. */
     private fun dayValue(m: OpenScaleMeasurement, all: List<OpenScaleMeasurement>?): OpenScaleMeasurement =
-        latestOnSameDay(all.orEmpty().filter { it.id != m.id }, m.date)
+        latestOnSameDay(all.orEmpty().filter { it.id != m.id && it.hasValidWeight() }, m.date)
             ?.takeIf { it.date.time > m.date.time } ?: m
 
     /** [dayValue] against what openScale holds now; [m] as it is if openScale cannot be read. */
@@ -1008,7 +1008,7 @@ abstract class ServiceInterface (
     /** What [date]'s day shows once the measurement at [date] is deleted: null for nothing left, or
      *  if openScale cannot be read. */
     protected suspend fun remainingOnDay(userId: Int, date: Date): OpenScaleMeasurement? =
-        measurementsOrNull(userId)?.let { latestOnSameDay(it, date) }
+        measurementsOrNull(userId)?.filter { it.hasValidWeight() }?.let { latestOnSameDay(it, date) }
 
     /** [loopBulk] writing each measurement's [dayValue], with openScale read once per user. */
     protected suspend fun loopBulkByDay(
