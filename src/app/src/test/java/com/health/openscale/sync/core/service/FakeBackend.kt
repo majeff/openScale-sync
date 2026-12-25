@@ -140,7 +140,10 @@ class FakeDataProvider(
         inboundWrites += "update@$dateMs/u$userId"
         if (dateMs in updateChangesNothing) return false
         // Like the real provider: the passed values replace their counterparts, the rest stays.
-        val existing = measurements.values.firstOrNull { it.userId == userId && it.date.time == dateMs }
+        val encodedSource = source?.let { "provider:$callingPackage/$it" }
+        val candidates = measurements.values.filter { it.userId == userId && it.date.time == dateMs }
+        val existing = encodedSource?.let { source -> candidates.firstOrNull { it.source == source } }
+            ?: candidates.singleOrNull()
         if (existing != null) {
             val incoming = stored(weightKg, fat, water, muscle, valuesJson.takeUnless { dateMs in dropGenericValues })
                 .map { value ->

@@ -269,7 +269,8 @@ class HealthConnectSync(private var healthConnectClient: HealthConnectClient) : 
         val waterPct: Float? = null,
         val boneKg: Float? = null,
         val leanKg: Float? = null,
-        val sourceAppPackage: String? = null
+        val sourceAppPackage: String? = null,
+        val externalId: String? = null
     )
 
     /**
@@ -288,7 +289,8 @@ class HealthConnectSync(private var healthConnectClient: HealthConnectClient) : 
     suspend fun readInboundReadings(ownPackage: String, sinceMillis: Long): List<InboundReading> {
         // Health Connect applies the user's history-access permission to the requested range.
         val range = TimeRangeFilter.after(Instant.ofEpochMilli(sinceMillis))
-        val weightSources = mutableMapOf<Long, String>()
+        data class WeightOrigin(val sourceAppPackage: String, val externalId: String?)
+        val weightOrigins = mutableListOf<WeightOrigin>()
         fun foreign(record: Record) = record.metadata.dataOrigin.packageName != ownPackage
 
         // The record types carry their instant on their own class (the shared interface is internal
@@ -302,8 +304,8 @@ class HealthConnectSync(private var healthConnectClient: HealthConnectClient) : 
                 )
                 samples += response.records.filter(::foreign).map { record ->
                     if (type == WeightRecord::class) {
-                        val time = (record as WeightRecord).time.toEpochMilli()
-                        weightSources.putIfAbsent(time, record.metadata.dataOrigin.packageName)
+                        val origin = sourceMetadata(record)
+                        weightOrigins += WeightOrigin(origin.sourceAppPackage!!, origin.externalId)
                     }
                     sample(record)
                 }
@@ -328,7 +330,20 @@ class HealthConnectSync(private var healthConnectClient: HealthConnectClient) : 
             leansKg = readForeign(LeanBodyMassRecord::class) {
                 it.time.toEpochMilli() to it.mass.inKilograms.toFloat()
             }
-        ).map { it.copy(sourceAppPackage = weightSources[it.timeMs]) }
+        ).mapIndexed { index, reading ->
+            val origin = weightOrigins[index]
+            reading.copy(sourceAppPackage = origin.sourceAppPackage, externalId = origin.externalId)
+        }
+    }
+
+    private fun sourceMetadata(record: Record, externalSuffix: String? = null): HealthSourceMetadata {
+        val id = record.metadata.id.takeIf(String::isNotBlank) ?: record.metadata.clientRecordId
+        return HealthSourceMetadata(
+            platform = "Google Health Connect",
+            sourceAppPackage = record.metadata.dataOrigin.packageName,
+            recordType = record::class.simpleName.orEmpty(),
+            externalId = externalSuffix?.let { suffix -> "$id:$suffix" } ?: id,
+        )
     }
 
     /** 讀取 activity、sleep 與 vitals 原始 record；不在同步層做日彙總。 */
@@ -345,23 +360,13 @@ class HealthConnectSync(private var healthConnectClient: HealthConnectClient) : 
             } while (!pageToken.isNullOrEmpty())
             return result
         }
-        fun metadata(record: Record, externalSuffix: String? = null): HealthSourceMetadata {
-            val id = record.metadata.id.takeIf(String::isNotBlank)
-                ?: record.metadata.clientRecordId
-            return HealthSourceMetadata(
-                platform = "Google Health Connect",
-                sourceAppPackage = record.metadata.dataOrigin.packageName,
-                recordType = record::class.simpleName.orEmpty(),
-                externalId = externalSuffix?.let { suffix -> "$id:$suffix" } ?: id,
-            )
-        }
         fun value(identity: String, unit: String, number: Number): String =
             """[{"identity":"builtin.${identity.lowercase()}","unit":"$unit","value":$number}]"""
         fun interval(record: Record, start: Instant, end: Instant, json: String): InboundMeasurement =
             InboundMeasurement(
                 timeMs = start.toEpochMilli(), weightKg = null, valuesJson = json,
                 endMs = end.toEpochMilli(), recordKind = RecordKind.INTERVAL,
-                source = metadata(record)
+                source = sourceMetadata(record)
             )
 
         return buildList {
@@ -382,7 +387,7 @@ class HealthConnectSync(private var healthConnectClient: HealthConnectClient) : 
                     timeMs = record.startTime.toEpochMilli(), weightKg = null,
                     valuesJson = value("EXERCISE_DURATION", "min", java.time.Duration.between(record.startTime, record.endTime).toMinutes()),
                     endMs = record.endTime.toEpochMilli(), recordKind = RecordKind.SESSION,
-                    source = metadata(record)
+                    source = sourceMetadata(record)
                 ))
             })
             addAll(read(SleepSessionRecord::class) { record ->
@@ -390,7 +395,7 @@ class HealthConnectSync(private var healthConnectClient: HealthConnectClient) : 
                     timeMs = record.startTime.toEpochMilli(), weightKg = null,
                     valuesJson = value("SLEEP_DURATION", "min", java.time.Duration.between(record.startTime, record.endTime).toMinutes()),
                     endMs = record.endTime.toEpochMilli(), recordKind = RecordKind.SESSION,
-                    source = metadata(record)
+                    source = sourceMetadata(record)
                 ))
             })
             addAll(read(HeartRateRecord::class) { record ->
@@ -398,7 +403,7 @@ class HealthConnectSync(private var healthConnectClient: HealthConnectClient) : 
                     InboundMeasurement(
                         timeMs = sample.time.toEpochMilli(), weightKg = null,
                         valuesJson = value("HEART_RATE", "/min", sample.beatsPerMinute),
-                        source = metadata(record, "sample:$index")
+                        source = sourceMetadata(record, "sample:$index")
                     )
                 }
             })
@@ -406,14 +411,14 @@ class HealthConnectSync(private var healthConnectClient: HealthConnectClient) : 
                 listOf(InboundMeasurement(
                     timeMs = record.time.toEpochMilli(), weightKg = null,
                     valuesJson = value("OXYGEN_SATURATION", "%", record.percentage.value),
-                    source = metadata(record)
+                    source = sourceMetadata(record)
                 ))
             })
             addAll(read(BodyTemperatureRecord::class) { record ->
                 listOf(InboundMeasurement(
                     timeMs = record.time.toEpochMilli(), weightKg = null,
                     valuesJson = value("BODY_TEMPERATURE", "Cel", record.temperature.inCelsius),
-                    source = metadata(record)
+                    source = sourceMetadata(record)
                 ))
             })
         }
@@ -434,17 +439,17 @@ class HealthConnectSync(private var healthConnectClient: HealthConnectClient) : 
         if (weights.isEmpty()) return emptyList()
         val weightTimes = weights.map { it.first }
 
-        /** Attach each candidate to its nearest weigh-in, closest candidate winning a contest. */
-        fun near(candidates: List<Pair<Long, Float>>): Map<Long, Float> {
-            val best = HashMap<Long, Pair<Long, Float>>()   // anchor -> (distance, value)
+        /** Attach each candidate once to the nearest weight record, preserving equal timestamps. */
+        fun near(candidates: List<Pair<Long, Float>>): List<Float?> {
+            val best = HashMap<Int, Pair<Long, Float>>()
             for ((time, value) in candidates) {
-                val anchor = weightTimes.minByOrNull { abs(it - time) } ?: continue
-                val distance = abs(anchor - time)
+                val anchor = weightTimes.indices.minByOrNull { abs(weightTimes[it] - time) } ?: continue
+                val distance = abs(weightTimes[anchor] - time)
                 if (distance > INBOUND_GROUPING_TOLERANCE_MS) continue
                 val held = best[anchor]
                 if (held == null || distance < held.first) best[anchor] = distance to value
             }
-            return best.mapValues { it.value.second }
+            return weights.indices.map { best[it]?.second }
         }
 
         val fatAt = near(fatsPct)
@@ -452,29 +457,16 @@ class HealthConnectSync(private var healthConnectClient: HealthConnectClient) : 
         val boneAt = near(bonesKg)
         val leanAt = near(leansKg)
 
-        return weights
-            .map { (t, kg) ->
-                InboundReading(
-                    timeMs = t,
-                    weightKg = kg,
-                    fatPct = fatAt[t],
-                    waterPct = waterAt[t]?.let { if (kg > 0f) it / kg * 100f else null },
-                    boneKg = boneAt[t],
-                    leanKg = leanAt[t]
-                )
-            }
-            .groupBy { it.timeMs }
-            .map { (_, readings) ->
-                // 同一時間可能由不同 Health Connect 寫入者重複提供；只匯入一筆，
-                // 欄位互補時補齊，值衝突時保留讀取順序的第一筆。
-                val first = readings.first()
-                first.copy(
-                    fatPct = readings.firstNotNullOfOrNull { it.fatPct },
-                    waterPct = readings.firstNotNullOfOrNull { it.waterPct },
-                    boneKg = readings.firstNotNullOfOrNull { it.boneKg },
-                    leanKg = readings.firstNotNullOfOrNull { it.leanKg }
-                )
-            }
+        return weights.mapIndexed { index, (time, kg) ->
+            InboundReading(
+                timeMs = time,
+                weightKg = kg,
+                fatPct = fatAt[index],
+                waterPct = waterAt[index]?.let { if (kg > 0f) it / kg * 100f else null },
+                boneKg = boneAt[index],
+                leanKg = leanAt[index]
+            )
+        }
     }
 
     private fun buildMetadata(measurement: OpenScaleMeasurement, type: String): Metadata {

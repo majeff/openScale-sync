@@ -248,7 +248,7 @@ class HealthConnectSyncTest {
     }
 
     @Test
-    fun inbound_collapsesDuplicateWeightsAtTheSameTime() = runTest {
+    fun inbound_preservesDistinctWeightsAtTheSameTime() = runTest {
         client.readsRejected = false
         val time = Instant.parse("2026-10-01T09:00:00Z")
         client.stored += listOf(
@@ -258,9 +258,10 @@ class HealthConnectSyncTest {
 
         val readings = sync.readInboundReadings("own.app", 0L)
 
-        assertEquals(1, readings.size)
-        assertEquals(time.toEpochMilli(), readings.single().timeMs)
-        assertEquals(80f, readings.single().weightKg)
+        assertEquals(2, readings.size)
+        assertEquals(listOf(time.toEpochMilli(), time.toEpochMilli()), readings.map { it.timeMs })
+        assertEquals(listOf(80f, 81f), readings.map { it.weightKg })
+        assertEquals(listOf("first.app", "second.app"), readings.map { it.sourceAppPackage })
     }
 
     @Test
@@ -615,6 +616,19 @@ class HealthConnectSyncTest {
         )
 
         assertEquals(21f, readings.single().fatPct!!, 0.001f)
+    }
+
+    @Test
+    fun inbound_keepsDistinctWeightsAtTheSameTimestamp() = runTest {
+        val readings = sync.groupInboundReadings(
+            weights = listOf(10_000L to 80f, 10_000L to 81f),
+            fatsPct = listOf(10_000L to 21f)
+        )
+
+        assertEquals(2, readings.size)
+        assertEquals(listOf(80f, 81f), readings.map { it.weightKg })
+        assertEquals(21f, readings.first().fatPct!!, 0.001f)
+        assertNull(readings.last().fatPct)
     }
 
     @Test

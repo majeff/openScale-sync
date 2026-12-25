@@ -32,6 +32,8 @@ import kotlinx.coroutines.withContext
 import java.net.InetAddress
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.net.URI
+import java.net.URLDecoder
+import java.net.URLEncoder
 import androidx.core.content.edit
 import android.content.Context
 import androidx.activity.ComponentActivity
@@ -696,7 +698,19 @@ abstract class ServiceInterface (
     }
 
     private fun originKey(userId: Int, timeMs: Long) = "$userId:$timeMs"
-    private fun partialOriginKey(userId: Int, timeMs: Long) = "partial:${originKey(userId, timeMs)}"
+    private fun originKey(userId: Int, timeMs: Long, externalId: String?) =
+        originKey(userId, timeMs) + externalId?.let {
+            ":record:${URLEncoder.encode(it, Charsets.UTF_8.name())}"
+        }.orEmpty()
+    private fun partialOriginKey(userId: Int, timeMs: Long, externalId: String? = null) =
+        "partial:${originKey(userId, timeMs, externalId)}"
+
+    internal fun externalIdFromSource(source: String?): String? = source
+        ?.substringAfter('?', "")
+        ?.split('&')
+        ?.mapNotNull { pair -> pair.split('=', limit = 2).takeIf { it.size == 2 } }
+        ?.firstOrNull { URLDecoder.decode(it[0], "UTF-8") == "externalId" }
+        ?.let { URLDecoder.decode(it[1], "UTF-8").replace(Regex(" \\([^)]*\\)$"), "") }
 
     /**
      * The measured values of [m] — not the derived ones: openScale recalculates BMI and the like on
@@ -719,10 +733,16 @@ abstract class ServiceInterface (
 
     /** Imported from this backend and changed by the user since. */
     private fun isEditedImport(m: OpenScaleMeasurement): Boolean {
-        val key = originKey(m.userId, m.date.time)
-        val partialKey = partialOriginKey(m.userId, m.date.time)
+        val externalId = externalIdFromSource(m.source)
+        val key = originKey(m.userId, m.date.time, externalId)
+        val partialKey = partialOriginKey(m.userId, m.date.time, externalId)
         if (originPrefs.contains(partialKey)) return originPrefs.getLong(partialKey, 0L) != fingerprint(m)
-        return originPrefs.contains(key) && originPrefs.getLong(key, 0L) != fingerprint(m)
+        if (originPrefs.contains(key)) return originPrefs.getLong(key, 0L) != fingerprint(m)
+        if (externalId == null) return false
+        val legacyKey = originKey(m.userId, m.date.time)
+        val legacyPartial = partialOriginKey(m.userId, m.date.time)
+        if (originPrefs.contains(legacyPartial)) return originPrefs.getLong(legacyPartial, 0L) != fingerprint(m)
+        return originPrefs.contains(legacyKey) && originPrefs.getLong(legacyKey, 0L) != fingerprint(m)
     }
 
     private fun providerSourcePrefix() = "provider:${context.packageName}/${viewModel().getName()}"
@@ -740,8 +760,9 @@ abstract class ServiceInterface (
     /** Imported from this backend and still unchanged since — the source's, not ours to send. */
     private fun isImported(m: OpenScaleMeasurement): Boolean {
         if (exportsUnchangedImports) return false
-        val key = originKey(m.userId, m.date.time)
-        val partialKey = partialOriginKey(m.userId, m.date.time)
+        val externalId = externalIdFromSource(m.source)
+        val key = originKey(m.userId, m.date.time, externalId)
+        val partialKey = partialOriginKey(m.userId, m.date.time, externalId)
         if (originPrefs.contains(partialKey)) return originPrefs.getLong(partialKey, 0L) == fingerprint(m)
         if (originPrefs.contains(key)) return originPrefs.getLong(key, 0L) == fingerprint(m)
         // No fingerprint (this app reinstalled or its data cleared): openScale still records that
@@ -828,10 +849,10 @@ abstract class ServiceInterface (
     /** The openScale side of [runInbound]: write [items] and verify what actually landed. */
     private fun writeInbound(userId: Int, items: List<InboundMeasurement>): SyncResult<InboundStats> {
         // One read per affected user, reused for every reading of that user.
-        val known = HashMap<Int, Map<Long, OpenScaleMeasurement>>()
-        fun measurementsOf(target: Int): Map<Long, OpenScaleMeasurement> = known.getOrPut(target) {
+        val known = HashMap<Int, Map<Long, List<OpenScaleMeasurement>>>()
+        fun measurementsOf(target: Int): Map<Long, List<OpenScaleMeasurement>> = known.getOrPut(target) {
             openScaleDataService.getMeasurements(OpenScaleUser(target, ""))
-                .associateBy { it.date.time }
+                .groupBy { it.date.time }
         }
 
         // Our own exports, by user and second: a reading there that openScale no longer has is a
@@ -841,14 +862,19 @@ abstract class ServiceInterface (
 
         data class Attempt(val reading: InboundMeasurement, val inserted: Boolean, val changed: Boolean)
         val attempted = HashMap<Int, MutableList<Attempt>>()
-        val duplicateKeys = items.groupBy { originKey(it.userId ?: userId, it.timeMs) }
-            .filterValues { readings -> readings.size > 1 && readings.any { it.weightKg == null } }.keys
+        val duplicateKeys = items.groupBy {
+            originKey(it.userId ?: userId, it.timeMs, it.source?.externalId)
+        }.filterValues { readings -> readings.size > 1 && readings.any { it.weightKg == null } }.keys
         var collision = false
         var writeFailed = false
         for (m in items) {
             val target = m.userId ?: userId
-            val key = originKey(target, m.timeMs)
-            val existing = measurementsOf(target)[m.timeMs]
+            val externalId = m.source?.externalId
+            val key = originKey(target, m.timeMs, externalId)
+            val existing = measurementsOf(target)[m.timeMs]?.let { candidates ->
+                if (externalId != null) candidates.firstOrNull { externalIdFromSource(it.source) == externalId }
+                else candidates.firstOrNull()
+            }
             val conflictsWithExisting = m.weightKg == null && existing != null &&
                 !isOwnImportSource(existing.source) &&
                 OpenScaleMeasurementValue.parseList(m.valuesJson).any { incoming ->
@@ -864,7 +890,7 @@ abstract class ServiceInterface (
                 // The source sends its reading again on every run; it must not undo what the user
                 // did with it here: an edit, or deleting it.
                 existing != null && isEditedImport(existing) -> Unit
-                existing == null && (originPrefs.contains(key) || originPrefs.contains(partialOriginKey(target, m.timeMs))) -> Unit
+                existing == null && (originPrefs.contains(key) || originPrefs.contains(partialOriginKey(target, m.timeMs, externalId))) -> Unit
                 existing == null && m.timeMs / 1000 in exportedSeconds[target].orEmpty() -> Unit
                 existing != null -> {
                     val changed = openScaleDataService.updateMeasurement(
@@ -891,25 +917,30 @@ abstract class ServiceInterface (
         var imported = 0
         var updated = 0
         for ((target, writes) in attempted) {
-            val now = openScaleDataService.getMeasurements(OpenScaleUser(target, "")).associateBy { it.date.time }
+            val now = openScaleDataService.getMeasurements(OpenScaleUser(target, "")).groupBy { it.date.time }
             originPrefs.edit {
                 writes.forEach { attempt ->
-                    val saved = now[attempt.reading.timeMs]
+                    val savedExternalId = attempt.reading.source?.externalId
+                    val saved = now[attempt.reading.timeMs]?.let { candidates ->
+                        if (savedExternalId != null) candidates.firstOrNull {
+                            externalIdFromSource(it.source) == savedExternalId
+                        } else candidates.firstOrNull()
+                    }
                     val wrongSource = attempt.inserted && attempt.reading.weightKg == null &&
                         !isOwnImportSource(saved?.source)
                     if (saved == null || wrongSource || !inboundMatches(saved, attempt.reading)) {
                         writeFailed = true
                         if (saved != null && !wrongSource && (attempt.inserted || attempt.changed)) {
-                            putLong(partialOriginKey(target, attempt.reading.timeMs), fingerprint(saved))
+                            putLong(partialOriginKey(target, attempt.reading.timeMs, savedExternalId), fingerprint(saved))
                         }
                     } else {
                         if (attempt.inserted) imported++ else if (attempt.changed) updated++
-                        val key = originKey(target, attempt.reading.timeMs)
+                        val key = originKey(target, attempt.reading.timeMs, savedExternalId)
                         val unchangedForeignClinical = attempt.reading.weightKg == null && !attempt.inserted &&
                             !attempt.changed && !originPrefs.contains(key) &&
                             !isOwnImportSource(saved.source)
                         if (!unchangedForeignClinical) putLong(key, fingerprint(saved))
-                        remove(partialOriginKey(target, attempt.reading.timeMs))
+                        remove(partialOriginKey(target, attempt.reading.timeMs, savedExternalId))
                     }
                 }
             }

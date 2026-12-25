@@ -811,6 +811,28 @@ class ServiceInterfaceTest {
     }
 
     @Test
+    fun inbound_keepsDistinctExternalRecordsAtSameTimestamp() = runTest {
+        val b = inboundBackend()
+        b.inboundReadings += InboundMeasurement(
+            timeMs = 5000,
+            weightKg = null,
+            valuesJson = """[{"identity":"builtin.heart_rate","value":70}]""",
+            source = HealthSourceMetadata("Test Health", "other.app", "HeartRateRecord", "record-a:1")
+        )
+        b.inboundReadings += InboundMeasurement(
+            timeMs = 5000,
+            weightKg = null,
+            valuesJson = """[{"identity":"builtin.heart_rate","value":72}]""",
+            source = HealthSourceMetadata("Test Health", "other.app", "HeartRateRecord", "record-a:2")
+        )
+
+        assertEquals(InboundStats(imported = 2), (b.runInbound(1) as SyncResult.Success).data)
+        assertEquals(2, openScale.measurements.size)
+        assertEquals(setOf("record-a:1", "record-a:2"),
+            openScale.measurements.values.mapNotNull { b.externalIdFromSource(it.source) }.toSet())
+    }
+
+    @Test
     fun inbound_addsUnknownTimestamps_andEnrichesTheOnesOpenScaleAlreadyHas() = runTest {
         val b = inboundBackend(m(1, 1000))
         b.inboundReadings += InboundMeasurement(timeMs = 1000, weightKg = 80f, fatPct = 21f)  // known

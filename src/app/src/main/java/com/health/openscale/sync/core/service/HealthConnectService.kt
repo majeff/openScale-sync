@@ -260,7 +260,8 @@ class HealthConnectService(
                     HealthSourceMetadata(
                         platform = "Google Health Connect",
                         sourceAppPackage = it,
-                        recordType = "Body measurement"
+                        recordType = "Body measurement",
+                        externalId = reading.externalId
                     )
                 }
             )
