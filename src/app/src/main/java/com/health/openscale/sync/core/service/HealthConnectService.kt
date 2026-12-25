@@ -252,14 +252,17 @@ class HealthConnectService(
             if (it is SyncResult.Failure) it else healthConnectSync.insert(measurement)
         }
 
-    override suspend fun delete(userId: Int, date: Date) : SyncResult<Unit> =
+    override suspend fun delete(userId: Int, date: Date): SyncResult<Unit> =
+        SyncResult.Failure(SyncResult.ErrorType.INVALID_DATA, "Health Connect deletion requires a measurement id")
+
+    override suspend fun deleteMeasurement(measurementId: Int, userId: Int, date: Date): SyncResult<Unit> =
         checkAllPermissionsGranted().let {
-            if (it is SyncResult.Failure) it else healthConnectSync.delete(date)
+            if (it is SyncResult.Failure) it else healthConnectSync.delete(measurementId)
         }
 
-    override suspend fun clear(userId: Int) : SyncResult<Unit> =
+    override suspend fun clear(userId: Int): SyncResult<Unit> =
         checkAllPermissionsGranted().let {
-            if (it is SyncResult.Failure) it else healthConnectSync.clear()
+            if (it is SyncResult.Failure) it else clearExportedUser(userId)
         }
 
     override suspend fun update(measurement: OpenScaleMeasurement) : SyncResult<Unit> =

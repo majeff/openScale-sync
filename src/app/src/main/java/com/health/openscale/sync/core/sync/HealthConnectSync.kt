@@ -168,6 +168,24 @@ class HealthConnectSync(private var healthConnectClient: HealthConnectClient) : 
     internal fun clientRecordIds(measurement: OpenScaleMeasurement): Set<String> =
         buildRecords(measurement).mapNotNullTo(linkedSetOf()) { it.metadata.clientRecordId }
 
+    private val recordTypeSuffixes = mapOf(
+        WeightRecord::class to "weight",
+        BodyWaterMassRecord::class to "water",
+        BodyFatRecord::class to "fat",
+        LeanBodyMassRecord::class to "lbm",
+        BoneMassRecord::class to "bone",
+        BasalMetabolicRateRecord::class to "bmr",
+        StepsRecord::class to "steps",
+        DistanceRecord::class to "distance",
+        ActiveCaloriesBurnedRecord::class to "active_calories",
+        TotalCaloriesBurnedRecord::class to "total_calories",
+        ExerciseSessionRecord::class to "exercise",
+        SleepSessionRecord::class to "sleep",
+        HeartRateRecord::class to "heart_rate",
+        OxygenSaturationRecord::class to "oxygen_saturation",
+        BodyTemperatureRecord::class to "body_temperature",
+    )
+
     private suspend fun writeRecords(records: List<Record>) : SyncResult<Unit> {
         return try {
             healthConnectClient.insertRecords(records)
@@ -195,39 +213,18 @@ class HealthConnectSync(private var healthConnectClient: HealthConnectClient) : 
         return writeRecords(buildRecords(measurement))
     }
 
-    /**
-     * 只刪除本程式在指定毫秒寫入的紀錄，避免誤刪同一秒內的其他量測。
-     * 選填的資料類型不一定存在，因此不能直接以全部 clientRecordId 刪除。
-     */
-    suspend fun delete(date: Date) : SyncResult<Unit> = deleteRange(measurementWindow(date))
+    /** 刪除指定 openScale measurement 可能建立過的全部 own clientRecordId，不讀取或碰觸外來紀錄。 */
+    suspend fun delete(measurementId: Int): SyncResult<Unit> =
+        deleteClientRecordIds(recordTypeSuffixes.mapValues { (_, suffix) -> "${measurementId}_$suffix" })
 
-    private fun measurementWindow(date: Date): TimeRangeFilter {
-        val instant = date.toInstant()
-        return TimeRangeFilter.between(instant, instant.plusMillis(1))
-    }
-
-    suspend fun clear() : SyncResult<Unit> {
-        val localDate = Date().toInstant().atZone(ZoneId.systemDefault()).toLocalDate()
-        val startOfDay = localDate.minusYears(10).atStartOfDay(ZoneId.systemDefault()).toInstant()
-        val endOfDay = localDate.plusYears(10).atStartOfDay(ZoneId.systemDefault()).toInstant()
-
-        return deleteRange(TimeRangeFilter.between(startOfDay, endOfDay))
-    }
-
-    /**
-     * Drop our records of [types] (default: every type we write) in [timeRange]. Health Connect
-     * scopes deletes to the calling app, so this never reaches another app's data.
-     */
-    private suspend fun deleteRange(
-        timeRange: TimeRangeFilter,
-        types: Collection<KClass<out Record>> = RECORD_TYPES
-    ) : SyncResult<Unit> {
+    private suspend fun deleteClientRecordIds(ids: Map<KClass<out Record>, String>): SyncResult<Unit> {
         return try {
-            types.forEach { healthConnectClient.deleteRecords(it, timeRange) }
-
+            ids.forEach { (type, clientRecordId) ->
+                healthConnectClient.deleteRecords(type, emptyList(), listOf(clientRecordId))
+            }
             SyncResult.Success(Unit)
         } catch (e: Exception) {
-            SyncResult.Failure(SyncResult.ErrorType.UNKNOWN_ERROR,null ,e)
+            SyncResult.Failure(SyncResult.ErrorType.UNKNOWN_ERROR, null, e)
         }
     }
 
@@ -253,8 +250,10 @@ class HealthConnectSync(private var healthConnectClient: HealthConnectClient) : 
     suspend fun update(measurement: OpenScaleMeasurement) : SyncResult<Unit> {
         val written = insert(measurement)
         if (written is SyncResult.Failure) return written
-        val cleared = RECORD_TYPES - buildRecords(measurement).map { it::class }.toSet()
-        return deleteRange(measurementWindow(measurement.date), cleared)
+        val presentTypes = buildRecords(measurement).mapTo(mutableSetOf()) { it::class }
+        val cleared = recordTypeSuffixes.filterKeys { it !in presentTypes }
+            .mapValues { (type, suffix) -> "${measurement.id}_$suffix" }
+        return deleteClientRecordIds(cleared)
     }
 
     /**

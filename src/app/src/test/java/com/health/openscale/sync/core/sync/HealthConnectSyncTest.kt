@@ -350,6 +350,40 @@ class HealthConnectSyncTest {
         )
 
     @Test
+    fun deleteUsesAllPotentialOwnedClientRecordIdsWithoutTimeRange() = runTest {
+        assertTrue(sync.delete(42) is SyncResult.Success)
+
+        assertTrue(client.deleted.isEmpty())
+        assertEquals(15, client.deletedClientIds.size)
+        assertTrue(client.deletedClientIds.all { (_, ids) -> ids.size == 1 && ids.single().startsWith("42_") })
+    }
+
+    @Test
+    fun updateDeletesOnlyTypesNoLongerPresentByOwnedId() = runTest {
+        val updated = measurement(id = 7)
+
+        assertTrue(sync.update(updated) is SyncResult.Success)
+
+        val deletedIds = client.deletedClientIds.flatMap { it.second }
+        assertTrue(deletedIds.contains("7_steps"))
+        assertTrue(deletedIds.contains("7_heart_rate"))
+        assertFalse(deletedIds.contains("7_weight"))
+        assertFalse(deletedIds.contains("7_fat"))
+    }
+
+    @Test
+    fun ownedClientIdDeletionLeavesForeignRecordAtSameTimeUntouched() = runTest {
+        val time = Instant.ofEpochMilli(1_000_000L)
+        client.deleteOwnedPackage = "own.app"
+        client.stored += WeightRecord(time, null, Mass.kilograms(80.0), client.metadataFrom("other.app", "42_weight"))
+        client.stored += WeightRecord(time, null, Mass.kilograms(81.0), client.metadataFrom("own.app", "42_weight"))
+
+        assertTrue(sync.delete(42) is SyncResult.Success)
+
+        assertEquals(listOf("other.app"), client.stored.map { it.metadata.dataOrigin.packageName })
+    }
+
+    @Test
     fun timedHealthValuesPreserveStartEndAndStableRecordIds() = runTest {
         val start = Date(1_000_000L)
         val end = Date(1_060_000L)
@@ -483,14 +517,11 @@ class HealthConnectSyncTest {
 
         assertTrue(sync.update(m) is SyncResult.Success)
 
-        val types = client.deleted.map { it.first }
-        assertTrue(BodyFatRecord::class in types)
-        assertFalse(WeightRecord::class in types)
-        assertFalse(BodyWaterMassRecord::class in types)
-        client.deleted.forEach { (_, range) ->
-            assertEquals(m.date.toInstant(), range.startTime)
-            assertEquals(m.date.toInstant().plusMillis(1), range.endTime)
-        }
+        val deleted = client.deletedClientIds.associate { (type, ids) -> type to ids }
+        assertEquals(listOf("7_fat"), deleted[BodyFatRecord::class])
+        assertFalse(WeightRecord::class in deleted)
+        assertFalse(BodyWaterMassRecord::class in deleted)
+        assertTrue(client.deleted.isEmpty())
     }
 
     @Test
@@ -504,7 +535,7 @@ class HealthConnectSyncTest {
                 SleepSessionRecord::class, HeartRateRecord::class,
                 OxygenSaturationRecord::class, BodyTemperatureRecord::class,
             ),
-            client.deleted.map { it.first }.toSet()
+            client.deletedClientIds.map { it.first }.toSet()
         )
     }
 
@@ -525,36 +556,31 @@ class HealthConnectSyncTest {
     }
 
     @Test
-    fun delete_onlyCoversTheMeasurementItself_notTheWholeDay() = runTest {
-        val time = Date(1_000_000L)
-
-        val result = sync.delete(time)
+    fun delete_onlyTargetsTheMeasurementClientIds_notAWholeTimeRange() = runTest {
+        val result = sync.delete(7)
 
         assertTrue(result is SyncResult.Success)
-        // 相隔一毫秒的量測必須保留，不能只檢查不同日期的紀錄。
-        assertEquals(15, client.deleted.size)
-        client.deleted.forEach { (_, range) ->
-            assertEquals(time.toInstant(), range.startTime)
-            assertEquals(time.toInstant().plusMillis(1), range.endTime)
-        }
+        assertTrue(client.deleted.isEmpty())
+        assertEquals(15, client.deletedClientIds.size)
+        assertTrue(client.deletedClientIds.all { (_, ids) -> ids == listOf(ids.single()).also { require(it.single().startsWith("7_")) } })
     }
 
     @Test
-    fun delete_preservesAdjacentMillisecondsAndForeignData() = runTest {
+    fun delete_preservesAdjacentMeasurementsAndForeignData() = runTest {
         val instant = Instant.ofEpochMilli(1_000_000L)
         client.deleteOwnedPackage = "own.app"
-        client.stored += weight(instant.minusMillis(1), "own.app")
-        client.stored += weight(instant, "own.app")
-        client.stored += weight(instant.plusMillis(1), "own.app")
-        client.stored += weight(instant, "other.app")
+        client.stored += WeightRecord(instant.minusMillis(1), null, Mass.kilograms(70.0), client.metadataFrom("own.app", "6_weight"))
+        client.stored += WeightRecord(instant, null, Mass.kilograms(80.0), client.metadataFrom("own.app", "7_weight"))
+        client.stored += WeightRecord(instant.plusMillis(1), null, Mass.kilograms(82.0), client.metadataFrom("own.app", "8_weight"))
+        client.stored += WeightRecord(instant, null, Mass.kilograms(99.0), client.metadataFrom("other.app", "7_weight"))
 
-        assertTrue(sync.delete(Date.from(instant)) is SyncResult.Success)
+        assertTrue(sync.delete(7) is SyncResult.Success)
 
         val remaining = client.stored.filterIsInstance<WeightRecord>()
         assertEquals(3, remaining.size)
-        assertTrue(remaining.any { it.time == instant.minusMillis(1) && it.metadata.dataOrigin.packageName == "own.app" })
-        assertTrue(remaining.any { it.time == instant.plusMillis(1) && it.metadata.dataOrigin.packageName == "own.app" })
-        assertTrue(remaining.any { it.time == instant && it.metadata.dataOrigin.packageName == "other.app" })
+        assertTrue(remaining.any { it.metadata.clientRecordId == "6_weight" })
+        assertTrue(remaining.any { it.metadata.clientRecordId == "8_weight" })
+        assertTrue(remaining.any { it.metadata.dataOrigin.packageName == "other.app" })
     }
 
     @Test

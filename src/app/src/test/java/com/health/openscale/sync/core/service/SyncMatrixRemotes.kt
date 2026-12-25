@@ -421,7 +421,14 @@ class HealthConnectRemote(private val ownPackage: String) : Remote() {
         override suspend fun updateRecords(records: List<Record>) = error("not used")
         override suspend fun deleteRecords(
             recordType: KClass<out Record>, recordIdsList: List<String>, clientRecordIdsList: List<String>
-        ) = error("not used")
+        ) = synchronized(this@HealthConnectRemote) {
+            if (offline) throw IOException("Health Connect unavailable")
+            records.removeIf {
+                recordType.isInstance(it) && originOf(it) == ownPackage &&
+                    it.metadata.clientRecordId in clientRecordIdsList
+            }
+            Unit
+        }
         override suspend fun <T : Record> readRecord(recordType: KClass<T>, recordId: String): ReadRecordResponse<T> = error("not used")
         override suspend fun aggregate(request: AggregateRequest): AggregationResult = error("not used")
         override suspend fun aggregateGroupByDuration(request: AggregateGroupByDurationRequest): List<AggregationResultGroupedByDuration> = error("not used")
