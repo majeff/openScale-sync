@@ -3,6 +3,8 @@ package com.health.openscale.sync.core.service
 import android.app.Application
 import android.content.Context
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -46,6 +48,44 @@ class BackendRegistryTest {
         assertEquals(8, visible.size)
         assertEquals(listOf("MQTT", "Health Connect"), visibleReordered.take(2).map { it.viewModel().getName() })
         assertEquals(3, reordered.take(4).count(BackendRegistry::isHealthConnect))
+    }
+
+    @Test
+    fun genericOutboundsAcceptWeightlessRecords_butBodyOnlyOutboundsDoNot() {
+        val services = BackendRegistry.create(context, prefs).associateBy { it.viewModel().getName() }
+        val steps = com.health.openscale.sync.core.datatypes.OpenScaleMeasurement.fromValues(
+            1, 1, java.util.Date(1_700_000_000_000L), "alice",
+            listOf(com.health.openscale.sync.core.datatypes.OpenScaleMeasurementValue(
+                "builtin.steps", "Steps", "count", false, 1000f
+            )),
+            endDate = java.util.Date(1_700_000_060_000L),
+            recordKind = com.health.openscale.sync.core.datatypes.RecordKind.INTERVAL
+        )
+
+        listOf("MQTT", "InfluxDB", "Webhook", "Folder Backup").forEach { name ->
+            assertTrue("$name should accept weightless records", services.getValue(name).acceptsMeasurementForExport(steps))
+        }
+        listOf("Wger", "Endurain", "SparkyFitness").forEach { name ->
+            assertFalse("$name must stay body-only", services.getValue(name).acceptsMeasurementForExport(steps))
+        }
+    }
+
+    @Test
+    fun healthConnectorContractAdvertisesMappingsAndDoesNotRegisterUnconfirmedVendors() {
+        val connectors = BackendRegistry.create(context, prefs).filterIsInstance<HealthSourceConnector>()
+
+        assertEquals(connectors.size, connectors.map { it.id }.toSet().size)
+        assertTrue(connectors.all { it.capabilities.settingsEntry && it.capabilities.supportsAuthorization })
+        assertTrue(connectors.flatMap { it.capabilities.recordMappings }.all {
+            it.recordType.isNotBlank() && it.identities.isNotEmpty() && it.directions.isNotEmpty()
+        })
+        assertFalse(connectors.any { it.id.contains("xiaomi") || it.id.contains("huawei") })
+
+        val main = connectors.single { it.id == "google-health-connect" }
+        val bmr = main.capabilities.recordMappings.single { it.recordType == "BasalMetabolicRateRecord" }
+        assertEquals(setOf(ConnectorDirection.EXPORT), bmr.directions)
+        assertTrue(main.capabilities.recordMappings.filterNot { it === bmr }
+            .all { ConnectorDirection.IMPORT in it.directions && ConnectorDirection.EXPORT in it.directions })
     }
 
     @Test

@@ -71,7 +71,29 @@ internal abstract class HealthConnectClinicalService(
     private val prefs: SharedPreferences,
     private var client: HealthConnectClient?,
     private val category: ClinicalCategory
-) : ServiceInterface(context) {
+) : ServiceInterface(context), HealthSourceConnector {
+    override val capabilities = HealthSourceCapabilities(
+        platformId = "google-health-connect-${category.name.lowercase()}",
+        displayName = "Google Health Connect",
+        recordMappings = setOf(
+            HealthRecordMapping(
+                recordType = when (category) {
+                    ClinicalCategory.BLOOD_PRESSURE -> "BloodPressureRecord"
+                    ClinicalCategory.BLOOD_GLUCOSE -> "BloodGlucoseRecord"
+                },
+                identities = when (category) {
+                    ClinicalCategory.BLOOD_PRESSURE -> setOf(
+                        "builtin.systolic_pressure", "builtin.diastolic_pressure"
+                    )
+                    ClinicalCategory.BLOOD_GLUCOSE -> setOf(
+                        "builtin.blood_glucose", "builtin.glucose_meal_context"
+                    )
+                }
+            )
+        ),
+        supportsAuthorization = true,
+        settingsEntry = true
+    )
     private lateinit var permissionLauncher: ActivityResultLauncher<Set<String>>
     private var historyReadAvailable by mutableStateOf(false)
     private var historyReadGranted by mutableStateOf(false)
@@ -99,6 +121,15 @@ internal abstract class HealthConnectClinicalService(
     override fun viewModel(): ViewModelInterface = vm
     override val supportsInbound: Boolean get() = true
     override val exportsUnchangedImports: Boolean get() = false
+
+    override fun outboundRecordIds(measurement: OpenScaleMeasurement): Set<String> = when (category) {
+        ClinicalCategory.BLOOD_PRESSURE -> if (measurement.values.any {
+            it.identity in setOf("builtin.systolic_pressure", "builtin.diastolic_pressure")
+        }) setOf("${measurement.id}_blood_pressure") else emptySet()
+        ClinicalCategory.BLOOD_GLUCOSE -> if (measurement.values.any {
+            it.identity == "builtin.blood_glucose"
+        }) setOf("${measurement.id}_blood_glucose") else emptySet()
+    }
     override val skipUnchangedUpdates: Boolean get() = true
     override fun canExportMeasurement(measurement: OpenScaleMeasurement) = true
     override fun isCategoryAbsent(measurement: OpenScaleMeasurement) =
@@ -106,8 +137,7 @@ internal abstract class HealthConnectClinicalService(
 
     override fun hasDurableImportOrigin(m: OpenScaleMeasurement): Boolean =
         if (category == ClinicalCategory.BLOOD_PRESSURE) {
-            m.values.any { it.identity in identities &&
-                it.source == "provider:${context.packageName}/${viewModel().getName()}" }
+            m.values.any { it.identity in identities && isOwnImportSource(it.source) }
         } else super.hasDurableImportOrigin(m)
 
     override fun fingerprintMeasurement(measurement: OpenScaleMeasurement) =
@@ -280,7 +310,7 @@ internal abstract class HealthConnectClinicalService(
                     serviceName = vm.getName()
                 )
             } else {
-                Text(stringResource(R.string.clinical_glucose_export_only))
+                Text(stringResource(R.string.clinical_glucose_bidirectional))
             }
             if (!vm.connectAvailable.value) {
                 Text(stringResource(R.string.health_connect_not_available_text))

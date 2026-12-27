@@ -31,21 +31,28 @@ class InfluxDbSync(
     private fun escapeTag(value: String): String =
         value.replace("\\", "\\\\").replace(",", "\\,").replace("=", "\\=").replace(" ", "\\ ")
 
-    private fun toLineProtocol(m: OpenScaleMeasurement): String {
+    private fun escapeFieldString(value: String): String =
+        value.replace("\\", "\\\\").replace("\"", "\\\"")
+
+    internal fun toLineProtocol(m: OpenScaleMeasurement): String {
         // userId is the stable per-user tag; username is added as a readable tag when present.
-        val userTags = ",user_id=${m.userId}" +
+        val userTags = ",user_id=${m.userId},record_kind=${m.recordKind.name}" +
             (if (m.username.isNotBlank()) ",user=${escapeTag(m.username)}" else "")
         // Emit the full generic value set as fields (all types incl. custom, keyed by
         // backendKey()); an empty value set falls back to the fixed convenience fields.
         val numeric = m.values.filter { it.value != null }
-        val fields = if (numeric.isNotEmpty()) {
-            numeric.joinToString(",") { "${it.backendKey()}=${it.value}" }
+        val valueFields = if (numeric.isNotEmpty()) {
+            numeric.flatMap { value ->
+                val key = value.backendKey()
+                listOf("$key=${value.value}", "${key}__identity=\"${escapeFieldString(value.identity)}\"")
+            }
         } else {
             // Defensive: values should always be present on a v3 peer; keep the core fixed fields.
-            OpenScaleMeasurement.CANONICAL_METRICS
-                .mapNotNull { metric -> metric.accessor(m)?.let { "${metric.backendKey}=$it" } }
-                .joinToString(",")
+            OpenScaleMeasurement.CANONICAL_METRICS.mapNotNull { metric ->
+                metric.accessor(m)?.let { "${metric.backendKey}=$it" }
+            }
         }
+        val fields = (valueFields + listOfNotNull(m.endDate?.let { "end_date_ms=${it.time}i" })).joinToString(",")
         return "$measurementName,source=openscale$userTags $fields ${m.date.time * 1_000_000L}"
     }
 

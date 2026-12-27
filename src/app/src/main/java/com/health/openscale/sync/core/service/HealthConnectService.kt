@@ -57,17 +57,27 @@ import androidx.health.connect.client.HealthConnectClient
 import androidx.health.connect.client.HealthConnectFeatures
 import androidx.health.connect.client.PermissionController
 import androidx.health.connect.client.permission.HealthPermission
+import androidx.health.connect.client.records.ActiveCaloriesBurnedRecord
 import androidx.health.connect.client.records.BasalMetabolicRateRecord
 import androidx.health.connect.client.records.BodyFatRecord
+import androidx.health.connect.client.records.BodyTemperatureRecord
 import androidx.health.connect.client.records.BodyWaterMassRecord
 import androidx.health.connect.client.records.BoneMassRecord
+import androidx.health.connect.client.records.DistanceRecord
+import androidx.health.connect.client.records.ExerciseSessionRecord
+import androidx.health.connect.client.records.HeartRateRecord
 import androidx.health.connect.client.records.LeanBodyMassRecord
+import androidx.health.connect.client.records.OxygenSaturationRecord
+import androidx.health.connect.client.records.SleepSessionRecord
+import androidx.health.connect.client.records.StepsRecord
+import androidx.health.connect.client.records.TotalCaloriesBurnedRecord
 import androidx.health.connect.client.records.WeightRecord
 import androidx.lifecycle.coroutineScope
 import androidx.lifecycle.lifecycleScope
 import com.health.openscale.sync.R
 import com.health.openscale.sync.core.datatypes.OpenScaleMeasurement
 import com.health.openscale.sync.core.model.HealthConnectViewModel
+import com.health.openscale.sync.core.model.SyncDirection
 import com.health.openscale.sync.core.model.ViewModelInterface
 import com.health.openscale.sync.core.sync.HealthConnectSync
 import com.health.openscale.sync.gui.components.LocalSnackbar
@@ -80,7 +90,51 @@ class HealthConnectService(
     private val context: Context,
     sharedPreferences: SharedPreferences,
     private var healthConnectClient: HealthConnectClient? = null
-) : ServiceInterface(context) {
+) : ServiceInterface(context), HealthSourceConnector {
+    internal val writeRecordTypes: Set<String> = setOf(
+        "WeightRecord", "BodyFatRecord", "BodyWaterMassRecord",
+        "BoneMassRecord", "LeanBodyMassRecord", "BasalMetabolicRateRecord",
+        "StepsRecord", "DistanceRecord", "ActiveCaloriesBurnedRecord",
+        "TotalCaloriesBurnedRecord", "ExerciseSessionRecord", "SleepSessionRecord",
+        "HeartRateRecord", "OxygenSaturationRecord", "BodyTemperatureRecord"
+    )
+    internal val readRecordTypes: Set<String> = writeRecordTypes - "BasalMetabolicRateRecord"
+
+    private fun identitiesFor(recordType: String): Set<String> = when (recordType) {
+        "WeightRecord" -> setOf("builtin.weight")
+        "BodyFatRecord" -> setOf("builtin.body_fat")
+        "BodyWaterMassRecord" -> setOf("builtin.water")
+        "BoneMassRecord" -> setOf("builtin.bone")
+        "LeanBodyMassRecord" -> setOf("builtin.lbm")
+        "BasalMetabolicRateRecord" -> setOf("builtin.bmr")
+        "StepsRecord" -> setOf("builtin.steps")
+        "DistanceRecord" -> setOf("builtin.distance")
+        "ActiveCaloriesBurnedRecord" -> setOf("builtin.active_calories")
+        "TotalCaloriesBurnedRecord" -> setOf("builtin.total_calories")
+        "ExerciseSessionRecord" -> setOf("builtin.exercise_duration")
+        "SleepSessionRecord" -> setOf("builtin.sleep_duration")
+        "HeartRateRecord" -> setOf("builtin.heart_rate")
+        "OxygenSaturationRecord" -> setOf("builtin.oxygen_saturation")
+        "BodyTemperatureRecord" -> setOf("builtin.body_temperature")
+        else -> emptySet()
+    }
+
+    override val capabilities = HealthSourceCapabilities(
+        platformId = "google-health-connect",
+        displayName = "Google Health Connect",
+        recordMappings = writeRecordTypes.map { recordType ->
+            HealthRecordMapping(
+                recordType = recordType,
+                identities = identitiesFor(recordType),
+                directions = buildSet {
+                    add(ConnectorDirection.EXPORT)
+                    if (recordType in readRecordTypes) add(ConnectorDirection.IMPORT)
+                }
+            )
+        }.toSet(),
+        supportsAuthorization = true,
+        settingsEntry = true
+    )
     private val viewModel: HealthConnectViewModel = HealthConnectViewModel(sharedPreferences)//ViewModelProvider(context)[HealthConnectViewModel::class.java]
     private lateinit var healthConnectSync : HealthConnectSync
     private var historyReadAvailable by mutableStateOf(false)
@@ -94,6 +148,15 @@ class HealthConnectService(
         HealthPermission.getWritePermission(BoneMassRecord::class),
         HealthPermission.getWritePermission(BasalMetabolicRateRecord::class),
         HealthPermission.getWritePermission(LeanBodyMassRecord::class),
+        HealthPermission.getWritePermission(StepsRecord::class),
+        HealthPermission.getWritePermission(DistanceRecord::class),
+        HealthPermission.getWritePermission(ActiveCaloriesBurnedRecord::class),
+        HealthPermission.getWritePermission(TotalCaloriesBurnedRecord::class),
+        HealthPermission.getWritePermission(ExerciseSessionRecord::class),
+        HealthPermission.getWritePermission(SleepSessionRecord::class),
+        HealthPermission.getWritePermission(HeartRateRecord::class),
+        HealthPermission.getWritePermission(OxygenSaturationRecord::class),
+        HealthPermission.getWritePermission(BodyTemperatureRecord::class),
     )
 
     /**
@@ -108,7 +171,23 @@ class HealthConnectService(
         HealthPermission.getReadPermission(BodyFatRecord::class),
         HealthPermission.getReadPermission(BoneMassRecord::class),
         HealthPermission.getReadPermission(LeanBodyMassRecord::class),
+        HealthPermission.getReadPermission(StepsRecord::class),
+        HealthPermission.getReadPermission(DistanceRecord::class),
+        HealthPermission.getReadPermission(ActiveCaloriesBurnedRecord::class),
+        HealthPermission.getReadPermission(TotalCaloriesBurnedRecord::class),
+        HealthPermission.getReadPermission(ExerciseSessionRecord::class),
+        HealthPermission.getReadPermission(SleepSessionRecord::class),
+        HealthPermission.getReadPermission(HeartRateRecord::class),
+        HealthPermission.getReadPermission(OxygenSaturationRecord::class),
+        HealthPermission.getReadPermission(BodyTemperatureRecord::class),
     )
+
+    @VisibleForTesting
+    internal fun recordTypesFor(direction: SyncDirection): Set<String> = when (direction) {
+        SyncDirection.EXPORT -> writeRecordTypes
+        SyncDirection.IMPORT -> readRecordTypes
+        SyncDirection.BOTH -> writeRecordTypes + readRecordTypes
+    }
 
     /** What the current direction setting actually needs granted. */
     private fun neededPermissions(): Set<String> = buildSet {
@@ -140,6 +219,14 @@ class HealthConnectService(
     // A foreign record cannot be changed, only copied next to it: an unchanged import stays home (#51).
     override val exportsUnchangedImports: Boolean get() = false
 
+    override fun supportsWeightlessMeasurement(measurement: OpenScaleMeasurement): Boolean =
+        measurement.values.any { value ->
+            capabilities.recordMappings.any { mapping -> value.identity in mapping.identities }
+        } && healthConnectSync.rejectionReason(measurement) == null
+
+    override fun outboundRecordIds(measurement: OpenScaleMeasurement): Set<String> =
+        if (::healthConnectSync.isInitialized) healthConnectSync.clientRecordIds(measurement) else emptySet()
+
     // HealthConnect writes the whole batch in one insertRecords call. Updates take the same path:
     // the write is a clientRecordId upsert, so a batch of updates is a batch of writes — no reason
     // to fall back to the per-item default loop (a forced full sync would otherwise be one round
@@ -170,14 +257,17 @@ class HealthConnectService(
             if (it is SyncResult.Failure) it else healthConnectSync.insert(measurement)
         }
 
-    override suspend fun delete(userId: Int, date: Date) : SyncResult<Unit> =
+    override suspend fun delete(userId: Int, date: Date): SyncResult<Unit> =
+        SyncResult.Failure(SyncResult.ErrorType.INVALID_DATA, "Health Connect deletion requires a measurement id")
+
+    override suspend fun deleteMeasurement(measurementId: Int, userId: Int, date: Date): SyncResult<Unit> =
         checkAllPermissionsGranted().let {
-            if (it is SyncResult.Failure) it else healthConnectSync.delete(date)
+            if (it is SyncResult.Failure) it else healthConnectSync.delete(measurementId)
         }
 
-    override suspend fun clear(userId: Int) : SyncResult<Unit> =
+    override suspend fun clear(userId: Int): SyncResult<Unit> =
         checkAllPermissionsGranted().let {
-            if (it is SyncResult.Failure) it else healthConnectSync.clear()
+            if (it is SyncResult.Failure) it else clearExportedUser(userId)
         }
 
     override suspend fun update(measurement: OpenScaleMeasurement) : SyncResult<Unit> =
@@ -197,7 +287,7 @@ class HealthConnectService(
     override suspend fun readInbound(userId: Int, sinceMs: Long): List<InboundMeasurement> {
         val perm = checkAllPermissionsGranted()
         if (perm is SyncResult.Failure) throw IllegalStateException("Health Connect permissions not granted")
-        return healthConnectSync.readInboundReadings(context.packageName, sinceMs).map { reading ->
+        val body = healthConnectSync.readInboundReadings(context.packageName, sinceMs).map { reading ->
             InboundMeasurement(
                 timeMs = reading.timeMs,
                 weightKg = reading.weightKg,
@@ -206,9 +296,18 @@ class HealthConnectService(
                 valuesJson = genericValues(
                     "BONE" to reading.boneKg,
                     "LBM" to reading.leanKg
-                )
+                ),
+                source = reading.sourceAppPackage?.let {
+                    HealthSourceMetadata(
+                        platform = "Google Health Connect",
+                        sourceAppPackage = it,
+                        recordType = "Body measurement",
+                        externalId = reading.externalId
+                    )
+                }
             )
         }
+        return body + healthConnectSync.readInboundTimedRecords(context.packageName, sinceMs)
     }
 
     /** openScale's generic value format, or null when there is nothing to put in it. */
@@ -388,6 +487,8 @@ class HealthConnectService(
                 enabled = viewModel.syncEnabled.value,
                 serviceName = viewModel.getName()
             )
+            Text(stringResource(R.string.health_connect_record_types), style = MaterialTheme.typography.titleSmall)
+            recordTypesFor(viewModel.syncDirection.value).sorted().forEach { Text("• $it") }
             Text(stringResource(R.string.health_connect_clinical_settings))
             OutlinedButton(
                 onClick = { navController.navigate("Health Connect Blood Pressure") },

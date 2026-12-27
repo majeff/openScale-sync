@@ -700,9 +700,7 @@ class MainActivity : AppCompatActivity() {
                     lifecycleScope.launch {
                         // Multi-user backends sync all users; single-user backends only their selected user.
                         runCatching {
-                            withContext(Dispatchers.IO) {
-                                openScaleDataService.getUsers().flatMap { openScaleDataService.getMeasurements(it) }
-                            }
+                            withContext(Dispatchers.IO) { openScaleDataService.getUsers() }
                         }.getOrElse { e ->
                             if (e is CancellationException) throw e
                             Timber.e(e, "global sync: cannot read openScale -> aborting")

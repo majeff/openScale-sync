@@ -23,10 +23,19 @@ import androidx.health.connect.client.PermissionController
 import androidx.health.connect.client.aggregate.AggregationResult
 import androidx.health.connect.client.aggregate.AggregationResultGroupedByDuration
 import androidx.health.connect.client.aggregate.AggregationResultGroupedByPeriod
+import androidx.health.connect.client.records.ActiveCaloriesBurnedRecord
 import androidx.health.connect.client.records.BasalMetabolicRateRecord
 import androidx.health.connect.client.records.BodyFatRecord
+import androidx.health.connect.client.records.BodyTemperatureRecord
 import androidx.health.connect.client.records.BodyWaterMassRecord
 import androidx.health.connect.client.records.BoneMassRecord
+import androidx.health.connect.client.records.DistanceRecord
+import androidx.health.connect.client.records.ExerciseSessionRecord
+import androidx.health.connect.client.records.HeartRateRecord
+import androidx.health.connect.client.records.OxygenSaturationRecord
+import androidx.health.connect.client.records.SleepSessionRecord
+import androidx.health.connect.client.records.StepsRecord
+import androidx.health.connect.client.records.TotalCaloriesBurnedRecord
 import androidx.health.connect.client.records.BloodGlucoseRecord
 import androidx.health.connect.client.records.BloodPressureRecord
 import androidx.health.connect.client.records.LeanBodyMassRecord
@@ -48,6 +57,7 @@ import androidx.health.connect.client.units.Mass
 import androidx.health.connect.client.units.Percentage
 import com.health.openscale.sync.core.datatypes.OpenScaleMeasurement
 import com.health.openscale.sync.core.datatypes.OpenScaleMeasurementValue
+import com.health.openscale.sync.core.datatypes.RecordKind
 import com.health.openscale.sync.core.service.SyncResult
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -108,6 +118,15 @@ class HealthConnectSyncTest {
             is LeanBodyMassRecord -> record.time
             is BloodPressureRecord -> record.time
             is BloodGlucoseRecord -> record.time
+            is StepsRecord -> record.startTime
+            is DistanceRecord -> record.startTime
+            is ActiveCaloriesBurnedRecord -> record.startTime
+            is TotalCaloriesBurnedRecord -> record.startTime
+            is ExerciseSessionRecord -> record.startTime
+            is SleepSessionRecord -> record.startTime
+            is HeartRateRecord -> record.samples.first().time
+            is OxygenSaturationRecord -> record.time
+            is BodyTemperatureRecord -> record.time
             else -> error("unexpected inbound record type")
         }
 
@@ -224,11 +243,12 @@ class HealthConnectSyncTest {
         val readings = sync.readInboundReadings("own.app", 0L)
 
         assertEquals(listOf(old.toEpochMilli(), recent.toEpochMilli()), readings.map { it.timeMs })
+        assertTrue(readings.all { it.sourceAppPackage == "other.app" })
         assertTrue(client.reads.all { it.timeRangeFilter.startTime == Instant.EPOCH })
     }
 
     @Test
-    fun inbound_collapsesDuplicateWeightsAtTheSameTime() = runTest {
+    fun inbound_preservesDistinctWeightsAtTheSameTime() = runTest {
         client.readsRejected = false
         val time = Instant.parse("2026-10-01T09:00:00Z")
         client.stored += listOf(
@@ -238,9 +258,10 @@ class HealthConnectSyncTest {
 
         val readings = sync.readInboundReadings("own.app", 0L)
 
-        assertEquals(1, readings.size)
-        assertEquals(time.toEpochMilli(), readings.single().timeMs)
-        assertEquals(80f, readings.single().weightKg)
+        assertEquals(2, readings.size)
+        assertEquals(listOf(time.toEpochMilli(), time.toEpochMilli()), readings.map { it.timeMs })
+        assertEquals(listOf(80f, 81f), readings.map { it.weightKg })
+        assertEquals(listOf("first.app", "second.app"), readings.map { it.sourceAppPackage })
     }
 
     @Test
@@ -328,6 +349,125 @@ class HealthConnectSyncTest {
             ) + extra
         )
 
+    @Test
+    fun deleteUsesAllPotentialOwnedClientRecordIdsWithoutTimeRange() = runTest {
+        assertTrue(sync.delete(42) is SyncResult.Success)
+
+        assertTrue(client.deleted.isEmpty())
+        assertEquals(15, client.deletedClientIds.size)
+        assertTrue(client.deletedClientIds.all { (_, ids) -> ids.size == 1 && ids.single().startsWith("42_") })
+    }
+
+    @Test
+    fun updateDeletesOnlyTypesNoLongerPresentByOwnedId() = runTest {
+        val updated = measurement(id = 7)
+
+        assertTrue(sync.update(updated) is SyncResult.Success)
+
+        val deletedIds = client.deletedClientIds.flatMap { it.second }
+        assertTrue(deletedIds.contains("7_steps"))
+        assertTrue(deletedIds.contains("7_heart_rate"))
+        assertFalse(deletedIds.contains("7_weight"))
+        assertFalse(deletedIds.contains("7_fat"))
+    }
+
+    @Test
+    fun ownedClientIdDeletionLeavesForeignRecordAtSameTimeUntouched() = runTest {
+        val time = Instant.ofEpochMilli(1_000_000L)
+        client.deleteOwnedPackage = "own.app"
+        client.stored += WeightRecord(time, null, Mass.kilograms(80.0), client.metadataFrom("other.app", "42_weight"))
+        client.stored += WeightRecord(time, null, Mass.kilograms(81.0), client.metadataFrom("own.app", "42_weight"))
+
+        assertTrue(sync.delete(42) is SyncResult.Success)
+
+        assertEquals(listOf("other.app"), client.stored.map { it.metadata.dataOrigin.packageName })
+    }
+
+    @Test
+    fun timedHealthValuesPreserveStartEndAndStableRecordIds() = runTest {
+        val start = Date(1_000_000L)
+        val end = Date(1_060_000L)
+        val timed = OpenScaleMeasurement.fromValues(
+            99, 1, start, "alice",
+            listOf(
+                mv("STEPS", "count", 1200f),
+                mv("DISTANCE", "m", 950f),
+                mv("ACTIVE_CALORIES", "kcal", 40f),
+                mv("TOTAL_CALORIES", "kcal", 65f),
+                mv("EXERCISE_DURATION", "min", 1f),
+                mv("SLEEP_DURATION", "min", 1f),
+                mv("HEART_RATE", "/min", 72f),
+                mv("OXYGEN_SATURATION", "%", 98f),
+                mv("BODY_TEMPERATURE", "Cel", 36.7f),
+            ),
+            endDate = end,
+            recordKind = RecordKind.SESSION,
+        )
+
+        assertTrue(sync.insert(timed) is SyncResult.Success)
+        val records = client.written.last()
+        assertEquals(records.map { it.metadata.clientRecordId }.toSet(), sync.clientRecordIds(timed))
+        assertEquals(9, records.size)
+        assertTrue(records.filterIsInstance<StepsRecord>().single().count == 1200L)
+        assertEquals(start.toInstant(), records.filterIsInstance<StepsRecord>().single().startTime)
+        assertEquals(end.toInstant(), records.filterIsInstance<StepsRecord>().single().endTime)
+        assertEquals(start.toInstant(), records.filterIsInstance<ExerciseSessionRecord>().single().startTime)
+        assertEquals(end.toInstant(), records.filterIsInstance<SleepSessionRecord>().single().endTime)
+        assertEquals(72L, records.filterIsInstance<HeartRateRecord>().single().samples.single().beatsPerMinute)
+        assertEquals(98.0, records.filterIsInstance<OxygenSaturationRecord>().single().percentage.value, 0.0)
+        assertEquals(36.7, records.filterIsInstance<BodyTemperatureRecord>().single().temperature.inCelsius, 0.001)
+        assertEquals(
+            listOf("99_steps", "99_distance", "99_active_calories", "99_total_calories", "99_exercise", "99_sleep", "99_heart_rate", "99_oxygen_saturation", "99_body_temperature"),
+            records.map { it.metadata.clientRecordId }
+        )
+        assertTrue(records.any { it is DistanceRecord })
+        assertTrue(records.any { it is ActiveCaloriesBurnedRecord })
+        assertTrue(records.any { it is TotalCaloriesBurnedRecord })
+    }
+
+    @Test
+    fun inboundTimedRecordsPreserveOriginalSamplesAndSources() = runTest {
+        client.readsRejected = false
+        val start = Instant.ofEpochMilli(1_000_000L)
+        val end = start.plusSeconds(60)
+        val foreign = client.metadataFrom("other.health", "steps-foreign")
+        val own = client.metadataFrom("own.app", "steps-own")
+        client.stored += StepsRecord(start, null, end, null, 1234, foreign)
+        client.stored += StepsRecord(start.plusSeconds(120), null, end.plusSeconds(120), null, 9999, own)
+        client.stored += SleepSessionRecord(start.plusSeconds(3600), null, end.plusSeconds(3600), null,
+            client.metadataFrom("other.health", "sleep-1"))
+        client.stored += HeartRateRecord(start, null, end, null, listOf(
+            HeartRateRecord.Sample(start, 60), HeartRateRecord.Sample(start.plusSeconds(30), 70)
+        ), client.metadataFrom("other.health", "hr-1"))
+
+        val imported = sync.readInboundTimedRecords("own.app", 0L)
+
+        assertEquals(4, imported.size)
+        val steps = imported.single { it.valuesJson?.contains("builtin.steps") == true }
+        assertEquals(start.toEpochMilli(), steps.timeMs)
+        assertEquals(end.toEpochMilli(), steps.endMs)
+        assertEquals(RecordKind.INTERVAL, steps.recordKind)
+        assertEquals("StepsRecord", steps.source?.recordType)
+        assertEquals("other.health", steps.source?.sourceAppPackage)
+        assertEquals("steps-foreign", steps.source?.externalId)
+        val sleep = imported.single { it.valuesJson?.contains("builtin.sleep_duration") == true }
+        assertEquals(RecordKind.SESSION, sleep.recordKind)
+        assertEquals("sleep-1", sleep.source?.externalId)
+        val samples = imported.filter { it.valuesJson?.contains("builtin.heart_rate") == true }
+        assertEquals(listOf(60L, 70L), samples.map { it.valuesJson!!.substringAfter("\"value\":").substringBefore('}').toLong() })
+        assertTrue(samples.all { it.recordKind == RecordKind.INSTANT })
+        assertTrue(samples.mapNotNull { it.source?.externalId }.distinct().size == 2)
+    }
+
+    @Test
+    fun timedHealthValuesRejectMissingEndDate() {
+        val interval = OpenScaleMeasurement.fromValues(
+            100, 1, Date(1_000_000L), "alice", listOf(mv("STEPS", "count", 10f)),
+            recordKind = RecordKind.INTERVAL,
+        )
+        assertNotNull(sync.rejectionReason(interval))
+    }
+
     /** The clientRecordIds of the last write — that is what Health Connect upserts on. */
     private fun lastWrittenIds() = client.written.last().map { it.metadata.clientRecordId }
 
@@ -377,21 +517,26 @@ class HealthConnectSyncTest {
 
         assertTrue(sync.update(m) is SyncResult.Success)
 
-        val types = client.deleted.map { it.first }
-        assertTrue(BodyFatRecord::class in types)
-        assertFalse(WeightRecord::class in types)
-        assertFalse(BodyWaterMassRecord::class in types)
-        client.deleted.forEach { (_, range) ->
-            assertEquals(m.date.toInstant(), range.startTime)
-            assertEquals(m.date.toInstant().plusMillis(1), range.endTime)
-        }
+        val deleted = client.deletedClientIds.associate { (type, ids) -> type to ids }
+        assertEquals(listOf("7_fat"), deleted[BodyFatRecord::class])
+        assertFalse(WeightRecord::class in deleted)
+        assertFalse(BodyWaterMassRecord::class in deleted)
+        assertTrue(client.deleted.isEmpty())
     }
 
     @Test
     fun update_deletesNothing_whenEveryValueIsPresent() = runTest {
         sync.update(measurement(extra = listOf(mv("LBM", "kg", 60f), mv("BONE", "kg", 3f), mv("BMR", "kcal", 1600f))))
 
-        assertTrue(client.deleted.isEmpty())
+        assertEquals(
+            setOf(
+                StepsRecord::class, DistanceRecord::class, ActiveCaloriesBurnedRecord::class,
+                TotalCaloriesBurnedRecord::class, ExerciseSessionRecord::class,
+                SleepSessionRecord::class, HeartRateRecord::class,
+                OxygenSaturationRecord::class, BodyTemperatureRecord::class,
+            ),
+            client.deletedClientIds.map { it.first }.toSet()
+        )
     }
 
     @Test
@@ -411,36 +556,31 @@ class HealthConnectSyncTest {
     }
 
     @Test
-    fun delete_onlyCoversTheMeasurementItself_notTheWholeDay() = runTest {
-        val time = Date(1_000_000L)
-
-        val result = sync.delete(time)
+    fun delete_onlyTargetsTheMeasurementClientIds_notAWholeTimeRange() = runTest {
+        val result = sync.delete(7)
 
         assertTrue(result is SyncResult.Success)
-        // 相隔一毫秒的量測必須保留，不能只檢查不同日期的紀錄。
-        assertEquals(6, client.deleted.size)
-        client.deleted.forEach { (_, range) ->
-            assertEquals(time.toInstant(), range.startTime)
-            assertEquals(time.toInstant().plusMillis(1), range.endTime)
-        }
+        assertTrue(client.deleted.isEmpty())
+        assertEquals(15, client.deletedClientIds.size)
+        assertTrue(client.deletedClientIds.all { (_, ids) -> ids == listOf(ids.single()).also { require(it.single().startsWith("7_")) } })
     }
 
     @Test
-    fun delete_preservesAdjacentMillisecondsAndForeignData() = runTest {
+    fun delete_preservesAdjacentMeasurementsAndForeignData() = runTest {
         val instant = Instant.ofEpochMilli(1_000_000L)
         client.deleteOwnedPackage = "own.app"
-        client.stored += weight(instant.minusMillis(1), "own.app")
-        client.stored += weight(instant, "own.app")
-        client.stored += weight(instant.plusMillis(1), "own.app")
-        client.stored += weight(instant, "other.app")
+        client.stored += WeightRecord(instant.minusMillis(1), null, Mass.kilograms(70.0), client.metadataFrom("own.app", "6_weight"))
+        client.stored += WeightRecord(instant, null, Mass.kilograms(80.0), client.metadataFrom("own.app", "7_weight"))
+        client.stored += WeightRecord(instant.plusMillis(1), null, Mass.kilograms(82.0), client.metadataFrom("own.app", "8_weight"))
+        client.stored += WeightRecord(instant, null, Mass.kilograms(99.0), client.metadataFrom("other.app", "7_weight"))
 
-        assertTrue(sync.delete(Date.from(instant)) is SyncResult.Success)
+        assertTrue(sync.delete(7) is SyncResult.Success)
 
         val remaining = client.stored.filterIsInstance<WeightRecord>()
         assertEquals(3, remaining.size)
-        assertTrue(remaining.any { it.time == instant.minusMillis(1) && it.metadata.dataOrigin.packageName == "own.app" })
-        assertTrue(remaining.any { it.time == instant.plusMillis(1) && it.metadata.dataOrigin.packageName == "own.app" })
-        assertTrue(remaining.any { it.time == instant && it.metadata.dataOrigin.packageName == "other.app" })
+        assertTrue(remaining.any { it.metadata.clientRecordId == "6_weight" })
+        assertTrue(remaining.any { it.metadata.clientRecordId == "8_weight" })
+        assertTrue(remaining.any { it.metadata.dataOrigin.packageName == "other.app" })
     }
 
     @Test
@@ -502,6 +642,19 @@ class HealthConnectSyncTest {
         )
 
         assertEquals(21f, readings.single().fatPct!!, 0.001f)
+    }
+
+    @Test
+    fun inbound_keepsDistinctWeightsAtTheSameTimestamp() = runTest {
+        val readings = sync.groupInboundReadings(
+            weights = listOf(10_000L to 80f, 10_000L to 81f),
+            fatsPct = listOf(10_000L to 21f)
+        )
+
+        assertEquals(2, readings.size)
+        assertEquals(listOf(80f, 81f), readings.map { it.weightKg })
+        assertEquals(21f, readings.first().fatPct!!, 0.001f)
+        assertNull(readings.last().fatPct)
     }
 
     @Test

@@ -2,6 +2,7 @@ package com.health.openscale.sync.core.sync
 
 import com.health.openscale.sync.core.datatypes.OpenScaleMeasurement
 import com.health.openscale.sync.core.datatypes.OpenScaleMeasurementValue
+import com.health.openscale.sync.core.datatypes.RecordKind
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
@@ -43,7 +44,47 @@ class BackupArchiveTest {
         assertEquals(BackupArchive.GROUP_VITALS, BackupArchive.groupOf("builtin.blood_glucose"))
         assertEquals(BackupArchive.GROUP_VITALS, BackupArchive.groupOf("user.heart_rate"))
         assertEquals(BackupArchive.GROUP_ACTIVITY, BackupArchive.groupOf("user.daily_steps"))
+        assertEquals(BackupArchive.GROUP_ACTIVITY, BackupArchive.groupOf("builtin.distance"))
+        assertEquals(BackupArchive.GROUP_ACTIVITY, BackupArchive.groupOf("builtin.active_calories"))
+        assertEquals(BackupArchive.GROUP_ACTIVITY, BackupArchive.groupOf("builtin.total_calories"))
         assertEquals(BackupArchive.GROUP_SLEEP, BackupArchive.groupOf("user.sleep_duration"))
+    }
+
+    @Test
+    fun timedEntriesRestoreEndTimeAndRecordKindThroughFragments() {
+        val start = LocalDate.parse("2025-03-04").atTime(23, 0).atZone(utc).toInstant().toEpochMilli()
+        val end = start + 8 * 60 * 60 * 1000L
+        val original = OpenScaleMeasurement.fromValues(
+            10, 3, Date(start), "",
+            listOf(value("builtin.sleep_duration", 480f, "min")),
+            source = "provider:sleep.app?recordType=SleepSessionRecord&externalId=session-7",
+            endDate = Date(end), recordKind = RecordKind.SESSION
+        )
+        val restored = BackupArchive.mergeFragments(
+            BackupArchive.split(listOf(original), utc).flatMap {
+                BackupArchive.toMeasurements(BackupArchive.decode(it.compressed))
+            }
+        ).single()
+
+        assertEquals(start, restored.date.time)
+        assertEquals(end, restored.endDate?.time)
+        assertEquals(RecordKind.SESSION, restored.recordKind)
+        assertEquals(original.values, restored.values)
+        assertEquals(original.source, restored.source)
+    }
+
+    @Test
+    fun encodedSourceMetadataSurvivesBackupRestoreIdentity() {
+        val metadata = com.health.openscale.sync.core.service.HealthSourceMetadata(
+            platform = "google-health-connect",
+            sourceAppPackage = "com.example.health",
+            recordType = "SleepSessionRecord",
+            externalId = "client id/7"
+        )
+
+        assertEquals(metadata, com.health.openscale.sync.core.service.HealthSourceMetadata.decodeService(
+            metadata.encodeService("provider:com.health.openscale.sync/Folder Backup")
+        ))
     }
 
     @Test
@@ -73,18 +114,22 @@ class BackupArchiveTest {
     }
 
     @Test
-    fun mergeFragments_reassemblesOneMeasurementPerTimestamp() {
+    fun mergeFragments_reassemblesOneMeasurementPerIdAndPreservesSameTimeSources() {
         val time = LocalDate.parse("2025-03-04").atStartOfDay(utc).toInstant().toEpochMilli()
         val fragments = listOf(
-            OpenScaleMeasurement.fromValues(9, 3, Date(time), "", body()),
-            OpenScaleMeasurement.fromValues(9, 3, Date(time), "", clinical())
+            OpenScaleMeasurement.fromValues(9, 3, Date(time), "", body(), "provider:first.app?externalId=one"),
+            OpenScaleMeasurement.fromValues(9, 3, Date(time), "", clinical(), "provider:first.app?externalId=one"),
+            OpenScaleMeasurement.fromValues(10, 3, Date(time), "", body(), "provider:second.app?externalId=two"),
         )
 
         val merged = BackupArchive.mergeFragments(fragments)
 
-        assertEquals(1, merged.size)
-        assertEquals(4, merged.single().values.size)
-        assertEquals(80f, merged.single().weight)
+        assertEquals(2, merged.size)
+        val first = merged.single { it.id == 9 }
+        assertEquals(4, first.values.size)
+        assertEquals(80f, first.weight)
+        assertEquals("provider:first.app?externalId=one", first.source)
+        assertEquals("provider:second.app?externalId=two", merged.single { it.id == 10 }.source)
     }
 
     @Test

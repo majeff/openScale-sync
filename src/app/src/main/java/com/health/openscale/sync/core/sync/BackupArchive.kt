@@ -4,6 +4,7 @@ import com.google.gson.Gson
 import com.google.gson.annotations.SerializedName
 import com.health.openscale.sync.core.datatypes.OpenScaleMeasurement
 import com.health.openscale.sync.core.datatypes.OpenScaleMeasurementValue
+import com.health.openscale.sync.core.datatypes.RecordKind
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.security.MessageDigest
@@ -26,7 +27,10 @@ object BackupArchive {
     data class Entry(
         @SerializedName("id") val id: Int,
         @SerializedName("timeMs") val timeMs: Long,
-        @SerializedName("values") val values: List<OpenScaleMeasurementValue>
+        @SerializedName("values") val values: List<OpenScaleMeasurementValue>,
+        @SerializedName("endMs") val endMs: Long? = null,
+        @SerializedName("recordKind") val recordKind: RecordKind? = RecordKind.INSTANT,
+        @SerializedName("source") val source: String? = null,
     )
 
     data class Payload(
@@ -54,7 +58,14 @@ object BackupArchive {
                 .forEach { (category, categoryValues) ->
                     val key = Key(measurement.userId, category, year)
                     partitions.getOrPut(key) { mutableListOf() }
-                        .add(Entry(measurement.id, measurement.date.time, categoryValues))
+                        .add(Entry(
+                            measurement.id,
+                            measurement.date.time,
+                            categoryValues,
+                            measurement.endDate?.time,
+                            measurement.recordKind,
+                            measurement.source,
+                        ))
                 }
         }
         return partitions.map { (key, entries) -> encode(key, entries) }
@@ -75,30 +86,53 @@ object BackupArchive {
         val payload = gson.fromJson(json, Payload::class.java)
             ?: throw IllegalArgumentException("Backup archive is empty")
         require(payload.formatVersion == FORMAT_VERSION) { "Unsupported backup archive format" }
-        require(payload.entries.all { it.timeMs >= 0L && it.values.isNotEmpty() }) {
+        require(payload.entries.all {
+            it.timeMs >= 0L && it.values.isNotEmpty() && (it.endMs == null || it.endMs >= it.timeMs)
+        }) {
             "Invalid backup archive entry"
         }
         return payload
     }
 
     fun toMeasurements(payload: Payload): List<OpenScaleMeasurement> = payload.entries.map { entry ->
-        OpenScaleMeasurement.fromValues(entry.id, payload.userId, Date(entry.timeMs), "", entry.values)
+        OpenScaleMeasurement.fromValues(
+            entry.id,
+            payload.userId,
+            Date(entry.timeMs),
+            "",
+            entry.values,
+            source = entry.source,
+            endDate = entry.endMs?.let(::Date),
+            recordKind = entry.recordKind ?: RecordKind.INSTANT,
+        )
     }
 
     fun mergeFragments(measurements: List<OpenScaleMeasurement>): List<OpenScaleMeasurement> =
-        measurements.groupBy { it.userId to it.date.time }.map { (key, fragments) ->
+        measurements.groupBy { Triple(it.userId, it.date.time, it.id) }.map { (_, fragments) ->
+            val first = fragments.first()
             val values = fragments.flatMap { it.values }.distinctBy { it.identity }
-            OpenScaleMeasurement.fromValues(fragments.first().id, key.first, Date(key.second), "", values)
-        }.sortedWith(compareBy<OpenScaleMeasurement> { it.userId }.thenBy { it.date.time })
+            val timed = fragments.firstOrNull { it.endDate != null || it.recordKind != RecordKind.INSTANT }
+            OpenScaleMeasurement.fromValues(
+                first.id,
+                first.userId,
+                first.date,
+                "",
+                values,
+                source = fragments.firstNotNullOfOrNull { it.source },
+                endDate = timed?.endDate,
+                recordKind = timed?.recordKind ?: RecordKind.INSTANT,
+            )
+        }.sortedWith(compareBy<OpenScaleMeasurement> { it.userId }.thenBy { it.date.time }.thenBy { it.id })
 
     internal fun groupOf(identity: String): String = when {
         identity in VITAL_IDENTITIES || identity.contains("blood_pressure") ||
             identity.contains("blood_glucose") || identity.contains("heart_rate") ||
             identity.contains("uric_acid") || identity.contains("spo2") ||
             identity.contains("oxygen_saturation") || identity.contains("temperature") -> GROUP_VITALS
-        identity.contains("step") || identity.contains("active_minute") ||
-            identity.contains("exercise") || identity.contains("activity") ||
-            identity.contains("calories_burned") -> GROUP_ACTIVITY
+        identity.contains("step") || identity.contains("distance") ||
+            identity.contains("active_minute") || identity.contains("exercise") ||
+            identity.contains("activity") || identity.contains("active_calories") ||
+            identity.contains("total_calories") || identity.contains("calories_burned") -> GROUP_ACTIVITY
         identity.contains("sleep") -> GROUP_SLEEP
         else -> GROUP_BODY
     }

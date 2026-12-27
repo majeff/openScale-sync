@@ -24,6 +24,7 @@ import android.database.Cursor
 import android.database.MatrixCursor
 import android.net.Uri
 import com.health.openscale.sync.core.datatypes.OpenScaleUser
+import com.health.openscale.sync.core.datatypes.RecordKind
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -121,6 +122,26 @@ class OpenScaleDataProviderTest {
         assertEquals("pressure", receiver.lastValues.getAsString("source"))
         assertTrue(provider.insertMeasurement(1, 2000, 70f))
         assertEquals(70f, receiver.lastValues.getAsFloat("weight"), 0f)
+    }
+
+    @Test
+    fun intervalTimingRoundTripsWithoutAWeight() {
+        val context = RuntimeEnvironment.getApplication()
+        val receiver = Robolectric.buildContentProvider(CapturingMeasurementProvider::class.java).create().get()
+        ShadowContentResolver.registerProviderInternal("com.health.openscale.provider", receiver)
+        val provider = OpenScaleDataProvider(context, context.getSharedPreferences("provider_test", Context.MODE_PRIVATE), "com.health.openscale")
+
+        assertTrue(provider.insertMeasurement(
+            1, 1000, null, valuesJson = "[]", endMs = 2000, recordKind = RecordKind.INTERVAL
+        ))
+        assertEquals(2000L, receiver.lastValues.getAsLong("end_timestamp"))
+        assertEquals("INTERVAL", receiver.lastValues.getAsString("record_kind"))
+
+        receiver.columns = arrayOf("_ID", "datetime", "end_timestamp", "record_kind", "values_json")
+        receiver.rows = listOf(arrayOf(1, 1000L, 2000L, "INTERVAL", "[]"))
+        val restored = provider.getMeasurements(OpenScaleUser(1, "Alice")).single()
+        assertEquals(2000L, restored.endDate?.time)
+        assertEquals(RecordKind.INTERVAL, restored.recordKind)
     }
 
     @Test

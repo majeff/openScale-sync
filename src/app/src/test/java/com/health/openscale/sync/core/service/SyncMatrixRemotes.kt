@@ -25,12 +25,21 @@ import androidx.health.connect.client.aggregate.AggregationResultGroupedByDurati
 import androidx.health.connect.client.aggregate.AggregationResultGroupedByPeriod
 import androidx.health.connect.client.response.ChangesResponse
 import androidx.health.connect.client.permission.HealthPermission
+import androidx.health.connect.client.records.ActiveCaloriesBurnedRecord
 import androidx.health.connect.client.records.BasalMetabolicRateRecord
 import androidx.health.connect.client.records.BodyFatRecord
+import androidx.health.connect.client.records.BodyTemperatureRecord
 import androidx.health.connect.client.records.BodyWaterMassRecord
 import androidx.health.connect.client.records.BoneMassRecord
+import androidx.health.connect.client.records.DistanceRecord
+import androidx.health.connect.client.records.ExerciseSessionRecord
+import androidx.health.connect.client.records.HeartRateRecord
 import androidx.health.connect.client.records.LeanBodyMassRecord
+import androidx.health.connect.client.records.OxygenSaturationRecord
 import androidx.health.connect.client.records.Record
+import androidx.health.connect.client.records.SleepSessionRecord
+import androidx.health.connect.client.records.StepsRecord
+import androidx.health.connect.client.records.TotalCaloriesBurnedRecord
 import androidx.health.connect.client.records.WeightRecord
 import androidx.health.connect.client.records.metadata.DataOrigin
 import androidx.health.connect.client.records.metadata.Metadata
@@ -412,7 +421,14 @@ class HealthConnectRemote(private val ownPackage: String) : Remote() {
         override suspend fun updateRecords(records: List<Record>) = error("not used")
         override suspend fun deleteRecords(
             recordType: KClass<out Record>, recordIdsList: List<String>, clientRecordIdsList: List<String>
-        ) = error("not used")
+        ) = synchronized(this@HealthConnectRemote) {
+            if (offline) throw IOException("Health Connect unavailable")
+            records.removeIf {
+                recordType.isInstance(it) && originOf(it) == ownPackage &&
+                    it.metadata.clientRecordId in clientRecordIdsList
+            }
+            Unit
+        }
         override suspend fun <T : Record> readRecord(recordType: KClass<T>, recordId: String): ReadRecordResponse<T> = error("not used")
         override suspend fun aggregate(request: AggregateRequest): AggregationResult = error("not used")
         override suspend fun aggregateGroupByDuration(request: AggregateGroupByDurationRequest): List<AggregationResultGroupedByDuration> = error("not used")
@@ -439,7 +455,11 @@ class HealthConnectRemote(private val ownPackage: String) : Remote() {
     companion object {
         private val TYPES = listOf(
             WeightRecord::class, BodyFatRecord::class, BodyWaterMassRecord::class,
-            BoneMassRecord::class, LeanBodyMassRecord::class, BasalMetabolicRateRecord::class
+            BoneMassRecord::class, LeanBodyMassRecord::class, BasalMetabolicRateRecord::class,
+            StepsRecord::class, DistanceRecord::class, ActiveCaloriesBurnedRecord::class,
+            TotalCaloriesBurnedRecord::class, ExerciseSessionRecord::class,
+            SleepSessionRecord::class, HeartRateRecord::class,
+            OxygenSaturationRecord::class, BodyTemperatureRecord::class,
         )
     }
 }

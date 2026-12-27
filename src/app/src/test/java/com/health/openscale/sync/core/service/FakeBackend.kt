@@ -24,6 +24,7 @@ import androidx.compose.runtime.Composable
 import com.health.openscale.sync.core.datatypes.OpenScaleMeasurement
 import com.health.openscale.sync.core.datatypes.OpenScaleMeasurementValue
 import com.health.openscale.sync.core.datatypes.OpenScaleUser
+import com.health.openscale.sync.core.datatypes.RecordKind
 import com.health.openscale.sync.core.model.ViewModelInterface
 import com.health.openscale.sync.core.provider.OpenScaleDataProvider
 import java.util.Date
@@ -93,7 +94,8 @@ class FakeDataProvider(
     // null Uri either way), which is exactly why runInbound verifies its inserts by re-reading.
     override fun insertMeasurement(
         userId: Int, dateMs: Long, weightKg: Float?,
-        fat: Float?, water: Float?, muscle: Float?, valuesJson: String?, source: String?
+        fat: Float?, water: Float?, muscle: Float?, valuesJson: String?, source: String?,
+        endMs: Long?, recordKind: RecordKind
     ): Boolean {
         if (insertThrows) throw IllegalStateException("provider insert failed")
         inboundWrites += "insert@$dateMs/u$userId"
@@ -106,7 +108,9 @@ class FakeDataProvider(
         val id = (measurements.keys.maxOrNull() ?: 0) + 1
         measurements[id] = OpenScaleMeasurement.fromValues(
             id, userId, Date(dateMs), "", stored(weightKg, fat, water, muscle, valuesJson.takeUnless { dateMs in dropGenericValues }),
-            source = "provider:$callingPackage" + (source?.let { "/$it" } ?: "")
+            source = "provider:$callingPackage" + (source?.let { "/$it" } ?: ""),
+            endDate = endMs?.let(::Date),
+            recordKind = recordKind
         ).also { measurement ->
             if ((providerApiVersion ?: 0) >= 7 && source != null) {
                 measurement.values.filter { value -> OpenScaleMeasurementValue.parseList(valuesJson).any { it.identity == value.identity } }
@@ -129,13 +133,17 @@ class FakeDataProvider(
 
     override fun updateMeasurement(
         userId: Int, dateMs: Long, weightKg: Float?,
-        fat: Float?, water: Float?, muscle: Float?, valuesJson: String?, source: String?
+        fat: Float?, water: Float?, muscle: Float?, valuesJson: String?, source: String?,
+        endMs: Long?, recordKind: RecordKind
     ): Boolean {
         if (updateThrows) throw IllegalStateException("provider update failed")
         inboundWrites += "update@$dateMs/u$userId"
         if (dateMs in updateChangesNothing) return false
         // Like the real provider: the passed values replace their counterparts, the rest stays.
-        val existing = measurements.values.firstOrNull { it.userId == userId && it.date.time == dateMs }
+        val encodedSource = source?.let { "provider:$callingPackage/$it" }
+        val candidates = measurements.values.filter { it.userId == userId && it.date.time == dateMs }
+        val existing = encodedSource?.let { source -> candidates.firstOrNull { it.source == source } }
+            ?: candidates.singleOrNull()
         if (existing != null) {
             val incoming = stored(weightKg, fat, water, muscle, valuesJson.takeUnless { dateMs in dropGenericValues })
                 .map { value ->
@@ -150,7 +158,9 @@ class FakeDataProvider(
             val ids = incoming.mapTo(HashSet()) { it.identity }
             measurements[existing.id] = OpenScaleMeasurement.fromValues(
                 existing.id, userId, existing.date, existing.username,
-                existing.values.filterNot { it.identity in ids } + incoming, existing.source
+                existing.values.filterNot { it.identity in ids } + incoming, existing.source,
+                endMs?.let(::Date) ?: existing.endDate,
+                recordKind
             )
         }
         return true
@@ -178,6 +188,8 @@ class FakeBackend(
     override val exportsUnchangedImports: Boolean get() = keepsImported
     var acceptsWeightless = false
     override fun supportsWeightlessMeasurement(measurement: OpenScaleMeasurement): Boolean = acceptsWeightless
+    var recordIds: (OpenScaleMeasurement) -> Set<String> = { emptySet() }
+    override fun outboundRecordIds(measurement: OpenScaleMeasurement): Set<String> = recordIds(measurement)
     var categoryAbsent: (OpenScaleMeasurement) -> Boolean = { false }
     override fun isCategoryAbsent(measurement: OpenScaleMeasurement): Boolean = categoryAbsent(measurement)
     var fingerprintProjection: (OpenScaleMeasurement) -> OpenScaleMeasurement = { it }
@@ -237,6 +249,8 @@ class FakeBackend(
         scripted.isEmpty() -> SyncResult.Success(Unit)
         else -> scripted.removeFirst()
     }
+
+    suspend fun bodyDayValue(measurement: OpenScaleMeasurement): OpenScaleMeasurement = dayValue(measurement)
 
     override suspend fun connect() { wire += "connect" }
 

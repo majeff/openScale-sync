@@ -247,6 +247,9 @@ class HealthConnectClinicalSyncTest {
         assertEquals("mg/dL", value.unit)
         assertEquals(BloodGlucose.millimolesPerLiter(6.0).inMilligramsPerDeciliter, value.value!!.toDouble(), 0.001)
         assertEquals("after_meal", values.getValue("builtin.glucose_meal_context").text)
+        assertEquals("Google Health Connect", reading.source?.platform)
+        assertEquals("other.app", reading.source?.sourceAppPackage)
+        assertEquals("BloodGlucoseRecord", reading.source?.recordType)
     }
 
     @Test

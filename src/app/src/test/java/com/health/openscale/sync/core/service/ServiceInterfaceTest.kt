@@ -113,6 +113,24 @@ class ServiceInterfaceTest {
     }
 
     @Test
+    fun successfulExportPersistsStableRemoteRecordIds() = runTest {
+        backend.recordIds = { setOf("${it.id}_weight", "${it.id}_fat") }
+        val measurement = m(7, 1000)
+
+        assertTrue(backend.submit(backend.pendingOp("insert", measurement)) is SyncResult.Success)
+        assertEquals(setOf("7_weight", "7_fat"), backend.persistedOutboundRecordIds(7))
+    }
+
+    @Test
+    fun bodyDailyEndpointDoesNotSelectLaterWeightlessRecord() = runTest {
+        val body = m(1, 1000)
+        openScale.put(body, mNoWeight(2, 3000))
+
+        assertEquals(body.id, backend.bodyDayValue(body).id)
+        assertTrue(backend.bodyDayValue(body).hasValidWeight())
+    }
+
+    @Test
     fun categoryAbsenceDeletesOnlyPreviouslyExportedCategoryInBothPaths() = runTest {
         backend.useGlucoseCategory()
         openScale.providerApiVersion = 6
@@ -790,6 +808,28 @@ class ServiceInterfaceTest {
         b.viewModel().setSyncDirection(SyncDirection.BOTH)
         existing.forEach { openScale.put(it) }
         return b
+    }
+
+    @Test
+    fun inbound_keepsDistinctExternalRecordsAtSameTimestamp() = runTest {
+        val b = inboundBackend()
+        b.inboundReadings += InboundMeasurement(
+            timeMs = 5000,
+            weightKg = null,
+            valuesJson = """[{"identity":"builtin.heart_rate","value":70}]""",
+            source = HealthSourceMetadata("Test Health", "other.app", "HeartRateRecord", "record-a:1")
+        )
+        b.inboundReadings += InboundMeasurement(
+            timeMs = 5000,
+            weightKg = null,
+            valuesJson = """[{"identity":"builtin.heart_rate","value":72}]""",
+            source = HealthSourceMetadata("Test Health", "other.app", "HeartRateRecord", "record-a:2")
+        )
+
+        assertEquals(InboundStats(imported = 2), (b.runInbound(1) as SyncResult.Success).data)
+        assertEquals(2, openScale.measurements.size)
+        assertEquals(setOf("record-a:1", "record-a:2"),
+            openScale.measurements.values.mapNotNull { b.externalIdFromSource(it.source) }.toSet())
     }
 
     @Test
