@@ -29,6 +29,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.yield
 import java.net.InetAddress
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.net.URI
@@ -850,7 +851,7 @@ abstract class ServiceInterface (
     }
 
     /** The openScale side of [runInbound]: write [items] and verify what actually landed. */
-    private fun writeInbound(userId: Int, items: List<InboundMeasurement>): SyncResult<InboundStats> {
+    private suspend fun writeInbound(userId: Int, items: List<InboundMeasurement>): SyncResult<InboundStats> {
         // One read per affected user, reused for every reading of that user.
         val known = HashMap<Int, Map<Long, List<OpenScaleMeasurement>>>()
         fun measurementsOf(target: Int): Map<Long, List<OpenScaleMeasurement>> = known.getOrPut(target) {
@@ -870,7 +871,8 @@ abstract class ServiceInterface (
         }.filterValues { readings -> readings.size > 1 && readings.any { it.weightKg == null } }.keys
         var collision = false
         var writeFailed = false
-        for (m in items) {
+        for ((index, m) in items.withIndex()) {
+            if (index % 32 == 0) yield()
             val target = m.userId ?: userId
             val externalId = m.source?.externalId
             val key = originKey(target, m.timeMs, externalId)
@@ -920,9 +922,11 @@ abstract class ServiceInterface (
         var imported = 0
         var updated = 0
         for ((target, writes) in attempted) {
+            yield()
             val now = openScaleDataService.getMeasurements(OpenScaleUser(target, "")).groupBy { it.date.time }
             originPrefs.edit {
-                writes.forEach { attempt ->
+                writes.forEachIndexed { index, attempt ->
+                    if (index % 64 == 0) Thread.yield()
                     val savedExternalId = attempt.reading.source?.externalId
                     val saved = now[attempt.reading.timeMs]?.let { candidates ->
                         if (savedExternalId != null) candidates.firstOrNull {

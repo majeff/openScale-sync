@@ -143,6 +143,18 @@ class HealthConnectServiceTest {
     }
 
     @Test
+    fun manifestDeclaresEveryHealthConnectDataPermissionWeCanRequest() = runTest {
+        service.viewModel().setSyncDirection(SyncDirection.BOTH)
+        val declared = RuntimeEnvironment.getApplication().packageManager
+            .getPackageInfo(
+                RuntimeEnvironment.getApplication().packageName,
+                android.content.pm.PackageManager.GET_PERMISSIONS
+            ).requestedPermissions.orEmpty().toSet()
+
+        assertTrue(declared.containsAll(service.permissionsToRequest()))
+    }
+
+    @Test
     fun fullImportWritesMeasurementsOlderThanTwoYearsIntoOpenScale() = runTest {
         enableImport()
         val old = Instant.parse("2010-01-01T12:00:00Z")
